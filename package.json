@@ -1,12 +1,11 @@
 {
   "name": "@hanzo/contracts",
-  "version": "1.0.0",
-  "description": "Hanzo AI Smart Contracts - AI infrastructure and identity on blockchain",
+  "version": "1.1.0",
+  "description": "Hanzo network contract instantiations: genesis, emission params, bridged assets, DEX, identity",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hanzoai/hanzo.git",
-    "directory": "contracts"
+    "url": "https://github.com/hanzoai/contracts.git"
   },
   "homepage": "https://hanzo.ai",
   "keywords": [
@@ -20,7 +19,10 @@
   ],
   "files": [
     "src/**/*.sol",
-    "out/**/*.json"
+    "script/**/*.sol",
+    "abi/*.json",
+    "deployments/**/*.json",
+    "LICENSE*"
   ],
   "dependencies": {
     "@openzeppelin/contracts": "^5.4.0",
@@ -28,7 +30,8 @@
     "@luxfi/contracts": "^1.6.0"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://pkg.hanzo.ai/"
   },
   "engines": {
     "node": ">=18.0.0"

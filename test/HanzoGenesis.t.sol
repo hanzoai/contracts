@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+pragma solidity ^0.8.31;
+
+import {Test} from "forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {HanzoGenesis} from "../script/HanzoGenesis.s.sol";
+
+contract HanzoGenesisTest is Test {
+    uint64 constant START = 1_789_776_000; // 2026-09-19T00:00:00Z, era 0
+
+    HanzoGenesis g;
+    HanzoGenesis.Stack s;
+    address deployer;
+    uint256 fresh;
+
+    function setUp() public {
+        g = new HanzoGenesis();
+        deployer = g.DEPLOYER();
+        fresh = vm.snapshotState();
+        s = g.deploy(START);
+    }
+
+    function _all() internal view returns (address[8] memory a) {
+        a = [
+            address(s.timelock),
+            address(s.wai),
+            address(s.si),
+            address(s.xsi),
+            address(s.vesi),
+            address(s.governor),
+            address(s.params),
+            address(s.aiMinter)
+        ];
+    }
+
+    // ---- zero premine -------------------------------------------------------------------
+
+    function test_zeroPremine() public view {
+        address[8] memory a = _all();
+        for (uint256 i; i < a.length; ++i) {
+            assertEq(a[i].balance, 0, "native AI at genesis");
+        }
+        assertEq(deployer.balance, 0);
+        assertEq(IERC20(address(s.wai)).totalSupply(), 0, "WAI");
+        assertEq(IERC20(address(s.si)).totalSupply(), 0, "SI");
+        assertEq(IERC20(address(s.xsi)).totalSupply(), 0, "xSI");
+        assertEq(IERC20(address(s.vesi)).totalSupply(), 0, "veSI");
+    }
+
+    function test_noSIMinterAtGenesis() public view {
+        // SI mints only when the DAO grants the minter role by proposal.
+        assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), address(s.aiMinter)));
+        assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), deployer));
+    }
+
+    function test_names() public view {
+        assertEq(s.wai.symbol(), "WAI");
+        assertEq(s.si.symbol(), "SI");
+        assertEq(s.xsi.symbol(), "xSI");
+        assertEq(s.vesi.symbol(), "veSI");
+    }
+
+    // ---- no admin key; the Timelock holds the roles --------------------------------------
+
+    function test_deployerHoldsNothing() public view {
+        bytes32 admin = s.timelock.DEFAULT_ADMIN_ROLE();
+        assertFalse(s.timelock.hasRole(admin, deployer));
+        assertFalse(s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), deployer));
+        assertFalse(s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), deployer));
+        assertFalse(s.xsi.hasRole(s.xsi.DEFAULT_ADMIN_ROLE(), deployer));
+        assertFalse(s.xsi.hasRole(s.xsi.EMERGENCY_ROLE(), deployer));
+        assertFalse(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), deployer));
+        assertFalse(s.aiMinter.hasRole(s.aiMinter.DEFAULT_ADMIN_ROLE(), deployer));
+    }
+
+    function test_timelockAdministersItself() public view {
+        // OZ TimelockController grants itself the admin role at construction; with the deployer
+        // gone, only a passed proposal executing through the Timelock can change roles.
+        assertTrue(s.timelock.hasRole(s.timelock.DEFAULT_ADMIN_ROLE(), address(s.timelock)));
+    }
+
+    function test_timelockHoldsRoles() public view {
+        address tl = address(s.timelock);
+        assertTrue(s.xsi.hasRole(s.xsi.DEFAULT_ADMIN_ROLE(), tl));
+        assertTrue(s.xsi.hasRole(s.xsi.EMERGENCY_ROLE(), tl));
+        assertTrue(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), tl));
+        assertTrue(s.aiMinter.hasRole(s.aiMinter.DEFAULT_ADMIN_ROLE(), tl));
+        assertEq(s.params.TIMELOCK(), tl);
+        assertEq(s.params.GENESIS_START(), START);
+        assertEq(s.timelock.getMinDelay(), g.TIMELOCK_DELAY());
+    }
+
+    function test_governorIsSoleProposer() public view {
+        bytes32 proposer = s.timelock.PROPOSER_ROLE();
+        assertTrue(s.timelock.hasRole(proposer, address(s.governor)));
+        assertTrue(s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), address(s.governor)));
+        address[8] memory a = _all();
+        for (uint256 i; i < a.length; ++i) {
+            if (a[i] != address(s.governor)) assertFalse(s.timelock.hasRole(proposer, a[i]));
+        }
+        assertFalse(s.timelock.hasRole(proposer, deployer));
+        assertEq(s.governor.timelock(), address(s.timelock));
+        assertEq(address(s.governor.token()), address(s.vesi));
+    }
+
+    function test_onlyTimelockSetsParams() public {
+        PoAIParamsLike p = PoAIParamsLike(address(s.params));
+        PoAIParamsLike.Params memory c = p.current();
+        c.epoch = 2;
+        vm.expectRevert();
+        vm.prank(deployer);
+        p.set(c);
+        vm.expectRevert();
+        p.set(c);
+        vm.prank(address(s.timelock));
+        p.set(c);
+    }
+
+    // ---- emission parameters (owner decisions 2026-12-12) --------------------------------
+
+    function test_emissionDefaults() public view {
+        PoAIParamsLike.Params memory c = PoAIParamsLike(address(s.params)).current();
+        assertEq(c.ceiling, 0, "no per-request ceiling");
+        assertEq(c.userBps, 7000);
+        assertEq(c.providerBps, 3000);
+        assertEq(c.eraEpochs, 1461);
+        assertEq(c.eraSeconds, 126_230_400);
+        assertEq(uint256(c.eraEpochs) * 1 days, c.eraSeconds);
+        assertEq(s.params.MAX_SUPPLY(), 1_000_000_000_000 ether);
+        assertEq(s.params.eraCap(0), 500_000_000_000 ether);
+    }
+
+    // ---- deployment address determinism ---------------------------------------------------
+
+    function test_addressesMatchCommittedJson() public view {
+        string memory j = vm.readFile("deployments/hanzo-genesis-addresses.json");
+        assertEq(vm.parseJsonUint(j, ".genesisStart"), START);
+        assertEq(vm.parseJsonAddress(j, ".deployer"), deployer);
+        assertEq(vm.parseJsonAddress(j, ".Timelock"), address(s.timelock));
+        assertEq(vm.parseJsonAddress(j, ".WAI"), address(s.wai));
+        assertEq(vm.parseJsonAddress(j, ".SI"), address(s.si));
+        assertEq(vm.parseJsonAddress(j, ".xSI"), address(s.xsi));
+        assertEq(vm.parseJsonAddress(j, ".veSI"), address(s.vesi));
+        assertEq(vm.parseJsonAddress(j, ".Governor"), address(s.governor));
+        assertEq(vm.parseJsonAddress(j, ".PoAIParams"), address(s.params));
+        assertEq(vm.parseJsonAddress(j, ".AIMinter_WAI"), address(s.aiMinter));
+    }
+
+    function test_addressesAreCreateFromDeployer() public view {
+        address[8] memory a = _all();
+        for (uint256 i; i < a.length; ++i) {
+            assertEq(a[i], vm.computeCreateAddress(deployer, i), "CREATE(deployer, nonce)");
+        }
+    }
+
+    function test_addressesIndependentOfGenesisStart() public {
+        address[8] memory first = _all();
+        vm.revertToState(fresh);
+        HanzoGenesis.Stack memory t = g.deploy(START + 1 days);
+        address[8] memory second = [
+            address(t.timelock),
+            address(t.wai),
+            address(t.si),
+            address(t.xsi),
+            address(t.vesi),
+            address(t.governor),
+            address(t.params),
+            address(t.aiMinter)
+        ];
+        for (uint256 i; i < 8; ++i) {
+            assertEq(first[i], second[i]);
+        }
+        assertEq(t.params.GENESIS_START(), START + 1 days);
+    }
+
+    /// The committed state must be what this source builds, or genesis ships stale code.
+    function test_committedStateMatchesBuild() public view {
+        string memory j = vm.readFile("deployments/hanzo-genesis-state.json");
+        address[8] memory a = _all();
+        for (uint256 i; i < a.length; ++i) {
+            string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
+            assertEq(keccak256(vm.parseJsonBytes(j, string.concat(key, ".code"))), keccak256(a[i].code), "code");
+            assertEq(vm.parseJsonUint(j, string.concat(key, ".balance")), 0, "balance");
+        }
+    }
+}
+
+interface PoAIParamsLike {
+    struct Params {
+        uint64 epoch;
+        uint256 ceiling;
+        uint8 qualityMin;
+        uint16 userBps;
+        uint16 providerBps;
+        uint64 eraSeconds;
+        uint32 eraEpochs;
+        uint64 claimTTL;
+    }
+
+    function current() external view returns (Params memory);
+    function set(Params calldata p) external;
+}

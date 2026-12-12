@@ -3,7 +3,7 @@ pragma solidity ^0.8.31;
 
 import {Ownable} from "@luxfi/access/Access.sol";
 import {Pausable} from "@luxfi/utils/Utils.sol";
-import {IERC20} from "@luxfi/tokens/LRC20/LRC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /**
  * @title AIFaucet
@@ -40,7 +40,9 @@ contract AIFaucet is Ownable, Pausable {
         uint256 _dripAmount,
         uint256 _cooldownPeriod,
         uint256 _maxDailyLimit
-    ) Ownable(msg.sender) {
+    )
+        Ownable(msg.sender)
+    {
         aiToken = IERC20(_aiToken);
         dripAmount = _dripAmount;
         cooldownPeriod = _cooldownPeriod;
@@ -62,20 +64,14 @@ contract AIFaucet is Ownable, Pausable {
         }
 
         // Check daily limit
-        require(
-            dailyDripAmount[msg.sender] + dripAmount <= maxDailyLimit,
-            "Daily limit exceeded"
-        );
+        require(dailyDripAmount[msg.sender] + dripAmount <= maxDailyLimit, "Daily limit exceeded");
 
         // Update tracking
         lastDripTime[msg.sender] = block.timestamp;
         dailyDripAmount[msg.sender] += dripAmount;
 
         // Transfer tokens
-        require(
-            aiToken.transfer(msg.sender, dripAmount),
-            "Token transfer failed"
-        );
+        require(aiToken.transfer(msg.sender, dripAmount), "Token transfer failed");
 
         emit Drip(msg.sender, dripAmount);
     }
@@ -133,11 +129,7 @@ contract AIFaucet is Ownable, Pausable {
     /**
      * @dev Update faucet configuration
      */
-    function updateConfig(
-        uint256 _dripAmount,
-        uint256 _cooldownPeriod,
-        uint256 _maxDailyLimit
-    ) external onlyOwner {
+    function updateConfig(uint256 _dripAmount, uint256 _cooldownPeriod, uint256 _maxDailyLimit) external onlyOwner {
         require(_dripAmount > 0, "Drip amount must be positive");
         require(_cooldownPeriod > 0, "Cooldown must be positive");
         require(_maxDailyLimit >= _dripAmount, "Daily limit must be >= drip amount");
@@ -153,10 +145,7 @@ contract AIFaucet is Ownable, Pausable {
      * @dev Refill faucet with tokens
      */
     function refill(uint256 amount) external {
-        require(
-            aiToken.transferFrom(msg.sender, address(this), amount),
-            "Transfer failed"
-        );
+        require(aiToken.transferFrom(msg.sender, address(this), amount), "Transfer failed");
 
         emit FaucetRefill(amount);
     }
