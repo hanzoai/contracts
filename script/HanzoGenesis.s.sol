@@ -12,17 +12,16 @@ import {Governor} from "@luxfi/governance/Governor.sol";
 import {Timelock} from "@luxfi/governance/Timelock.sol";
 import {LiquidLUX} from "@luxfi/liquid/LiquidLUX.sol";
 import {PoAIParams} from "@luxfi/ai/governance/PoAIParams.sol";
-import {GenesisClaim, IReplaySink} from "../src/genesis/GenesisClaim.sol";
+import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 
 /// @notice The Hanzo governance stack as a genesis fragment (LP-3004 instantiated for $AI):
 ///   WAI (wrapped native AI) -> SI (GovToken) -> xSI (fees) | veSI (votes, locks SI) ->
-///   Governor -> Timelock -> PoAIParams, the SI emission controller (GovMinter) and, when a replay
-///   credit sink is given, GenesisClaim.
+///   Governor -> Timelock -> PoAIParams, the SI emission controller (GovMinter) and GenesisClaim.
 /// Every contract is generic and lives in luxfi/standard; this file only names and wires them.
 /// Addresses come from (DEPLOYER, nonce), so they are the same on every machine for a given
-/// (`genesisStart`, `chainId`, `signer`, `sink`). There is no premine: every supply is zero and no
+/// (`genesisStart`, `chainId`, `signer`). There is no premine: every supply is zero and no
 /// account holds native AI. Run:
-///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,address)' 1789776000 36963 <iamSigner|0> <sink|0>
+///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address)' 1789776000 36963 <iamSigner|0>
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
 /// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
 /// Every number below marked PROPOSAL is the owner's to confirm; nothing else is invented.
@@ -46,11 +45,11 @@ contract HanzoGenesis is Script {
         Governor governor;
         PoAIParams params;
         GovMinter minter;
-        GenesisClaim claim; // zero unless a sink was given
+        GenesisClaim claim;
     }
 
-    function run(uint64 genesisStart, uint64 chainId, address signer, address sink) external {
-        Stack memory s = deploy(genesisStart, chainId, signer, sink);
+    function run(uint64 genesisStart, uint64 chainId, address signer) external {
+        Stack memory s = deploy(genesisStart, chainId, signer);
         string memory k = "addrs";
         vm.serializeAddress(k, "deployer", DEPLOYER);
         vm.serializeUint(k, "chainId", chainId);
@@ -62,7 +61,8 @@ contract HanzoGenesis is Script {
         vm.serializeAddress(k, "veSI", address(s.vesi));
         vm.serializeAddress(k, "Governor", address(s.governor));
         vm.serializeAddress(k, "PoAIParams", address(s.params));
-        if (address(s.claim) != address(0)) vm.serializeAddress(k, "GenesisClaim", address(s.claim));
+        vm.serializeAddress(k, "GenesisClaim", address(s.claim));
+        vm.serializeBytes32(k, "claimsAnchorRoot", anchorRoot(s.claim));
         string memory out = vm.serializeAddress(k, "GovMinter", address(s.minter));
         string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
         vm.writeJson(out, string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
@@ -71,10 +71,15 @@ contract HanzoGenesis is Script {
         console2.log("SI", address(s.si));
     }
 
+    /// @notice The claims root the A-chain attests for a chain: the one leaf keccak256(pad32(claim) || CAP), no proof.
+    function anchorRoot(GenesisClaim c) public view returns (bytes32) {
+        return keccak256(abi.encodePacked(bytes32(uint256(uint160(address(c)))), c.CAP()));
+    }
+
     /// @notice Deploys and wires the stack from DEPLOYER at nonce 0, then hands every role away.
     /// `signer` is the KMS-held IAM attestation key (zero: claims stay closed until the DAO sets it);
-    /// `sink` is the PoAI replay-credit entry point (zero: GenesisClaim is not deployed).
-    function deploy(uint64 genesisStart, uint64 chainId, address signer, address sink) public returns (Stack memory s) {
+    /// GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
+    function deploy(uint64 genesisStart, uint64 chainId, address signer) public returns (Stack memory s) {
         require(chainId == 36962 || chainId == 36963 || chainId == 36964, "hanzo chain");
         vm.chainId(chainId);
         vm.warp(genesisStart);
@@ -102,11 +107,11 @@ contract HanzoGenesis is Script {
         s.minter = new GovMinter(
             address(s.si), address(s.wai), address(s.timelock), address(s.timelock), address(s.timelock)
         ); //                                                                                         nonce 7
-        if (sink != address(0)) {
+        {
             string memory j = vm.readFile("deployments/genesis-claim-roots.json");
             bytes32 root = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(chainId)), ".root"));
             uint256 cap = vm.parseUint(vm.parseJsonString(j, ".total_wei"));
-            s.claim = new GenesisClaim(root, IReplaySink(sink), address(s.timelock), signer, cap); //   nonce 8
+            s.claim = new GenesisClaim(root, address(s.timelock), signer, cap); //   nonce 8
         }
 
         // The Governor proposes; the Timelock executes; nobody keeps an admin key.

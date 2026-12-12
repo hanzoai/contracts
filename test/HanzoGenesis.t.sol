@@ -4,11 +4,7 @@ pragma solidity ^0.8.31;
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {HanzoGenesis} from "../script/HanzoGenesis.s.sol";
-import {GenesisClaim, IReplaySink} from "../src/genesis/GenesisClaim.sol";
-
-contract NullSink is IReplaySink {
-    function credit(address, uint256) external {}
-}
+import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 
 contract HanzoGenesisTest is Test {
     uint64 constant START = 1_789_776_000; // 2026-09-19T00:00:00Z, era 0
@@ -22,7 +18,7 @@ contract HanzoGenesisTest is Test {
         g = new HanzoGenesis();
         deployer = g.DEPLOYER();
         fresh = vm.snapshotState();
-        s = g.deploy(START, 36963, address(0), address(0));
+        s = g.deploy(START, 36963, address(0));
     }
 
     function _all() internal view returns (address[8] memory a) {
@@ -161,7 +157,7 @@ contract HanzoGenesisTest is Test {
     function test_addressesIndependentOfGenesisStart() public {
         address[8] memory first = _all();
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36963, address(0), address(0));
+        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36963, address(0));
         address[8] memory second = [
             address(t.timelock),
             address(t.wai),
@@ -191,18 +187,13 @@ contract HanzoGenesisTest is Test {
 
     // ---- GenesisClaim in the fragment (GC0 seam) ------------------------------------------
 
-    function test_noClaimWithoutSink() public view {
-        assertEq(address(s.claim), address(0));
-    }
-
     function test_claimDeployedWithChainRootAndCap() public {
         string memory j = vm.readFile("deployments/genesis-claim-roots.json");
         uint64[3] memory ids = [uint64(36962), 36963, 36964];
-        address sink = address(new NullSink());
         address iam = makeAddr("iam");
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam, sink);
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam);
             GenesisClaim gc = t.claim;
             assertEq(address(gc), vm.computeCreateAddress(deployer, 8), "nonce 8");
             assertEq(
@@ -210,7 +201,10 @@ contract HanzoGenesisTest is Test {
             );
             assertEq(gc.CAP(), 64_353_800_000_000_000_000_000);
             assertEq(gc.TIMELOCK(), address(t.timelock));
-            assertEq(address(gc.SINK()), sink);
+            assertEq(gc.PRECOMPILE(), 0x0300000000000000000000000000000000000000);
+            assertEq(gc.CLAIM_REPLAY(), bytes4(0x0f000000));
+            assertEq(g.anchorRoot(gc), keccak256(abi.encodePacked(bytes32(uint256(uint160(address(gc)))), uint256(64_353.8 ether))));
+            assertFalse(gc.funded());
             assertEq(gc.signer(), iam);
             assertEq(address(gc).balance, 0, "no genesis balance");
             assertEq(deployer.balance, 0);
@@ -222,7 +216,7 @@ contract HanzoGenesisTest is Test {
         uint64[2] memory ids = [uint64(36962), 36964];
         for (uint256 c; c < 2; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0));
             assertEq(address(t.si), first[2]);
             assertEq(address(t.governor), first[5]);
         }
@@ -232,10 +226,10 @@ contract HanzoGenesisTest is Test {
         uint64[3] memory ids = [uint64(36962), 36963, 36964];
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0));
             string memory sfx = ids[c] == 36963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
             string memory st = vm.readFile(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
-            address[8] memory a = [
+            address[9] memory a = [
                 address(t.timelock),
                 address(t.wai),
                 address(t.si),
@@ -243,15 +237,18 @@ contract HanzoGenesisTest is Test {
                 address(t.vesi),
                 address(t.governor),
                 address(t.params),
-                address(t.minter)
+                address(t.minter),
+                address(t.claim)
             ];
-            for (uint256 i; i < 8; ++i) {
+            for (uint256 i; i < 9; ++i) {
                 string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
                 assertEq(keccak256(vm.parseJsonBytes(st, string.concat(key, ".code"))), keccak256(a[i].code));
             }
             string memory ad = vm.readFile(string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
             assertEq(vm.parseJsonUint(ad, ".chainId"), ids[c]);
             assertEq(vm.parseJsonAddress(ad, ".Governor"), address(t.governor));
+            assertEq(vm.parseJsonAddress(ad, ".GenesisClaim"), address(t.claim));
+            assertEq(vm.parseJsonBytes32(ad, ".claimsAnchorRoot"), g.anchorRoot(t.claim));
         }
     }
 }

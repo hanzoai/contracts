@@ -2,22 +2,12 @@
 pragma solidity ^0.8.31;
 
 import {Test} from "forge-std/Test.sol";
-import {GenesisClaim, IReplaySink} from "../src/genesis/GenesisClaim.sol";
+import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
+import {Funding, MockReplay} from "./MockReplay.sol";
 import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
-contract Sink is IReplaySink {
-    mapping(address => uint256) public credited;
-    uint256 public total;
-
-    function credit(address to, uint256 amount) external {
-        credited[to] += amount;
-        total += amount;
-    }
-}
-
-contract GenesisClaimTest is Test {
+contract GenesisClaimTest is Funding {
     GenesisClaim claim;
-    Sink sink;
     address timelock = makeAddr("timelock");
     uint256 signerKey = 0xA11CE;
     address signer;
@@ -45,8 +35,8 @@ contract GenesisClaimTest is Test {
             leaves[i] = _leaf(keys[i], amounts[i]);
         }
         root = _pair(_pair(leaves[0], leaves[1]), _pair(leaves[2], leaves[3]));
-        sink = new Sink();
-        claim = new GenesisClaim(root, sink, timelock, signer, CAP);
+        claim = new GenesisClaim(root, timelock, signer, CAP);
+        _fund(claim);
     }
 
     function _proof(uint256 i) internal view returns (bytes32[] memory p) {
@@ -91,10 +81,10 @@ contract GenesisClaimTest is Test {
     function test_claimEveryLeaf() public {
         for (uint256 i; i < 4; ++i) {
             _claim(i, address(uint160(0x1000 + i)));
-            assertEq(sink.credited(address(uint160(0x1000 + i))), amounts[i]);
+            assertEq(address(uint160(0x1000 + i)).balance, amounts[i]);
             assertTrue(claim.claimed(keys[i]));
         }
-        assertEq(sink.total(), 150 ether);
+        assertEq(claim.paid(), 150 ether);
     }
 
     function test_doubleClaimReverts() public {
@@ -108,7 +98,7 @@ contract GenesisClaimTest is Test {
         att = _attest(signerKey, keys[0], mallory, amounts[0], dl);
         vm.expectRevert(GenesisClaim.AlreadyClaimed.selector);
         claim.claim(keys[0], amounts[0], p, mallory, dl, att);
-        assertEq(sink.total(), amounts[0]);
+        assertEq(claim.paid(), amounts[0]);
     }
 
     function test_wrongAmountOrProofReverts() public {
@@ -139,7 +129,7 @@ contract GenesisClaimTest is Test {
         // but anyone may relay it to the bound payee
         vm.prank(mallory);
         claim.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
-        assertEq(sink.credited(alice), amounts[0]);
+        assertEq(alice.balance, amounts[0]);
     }
 
     function test_attestationBindsKeyAndAmount() public {
@@ -160,7 +150,7 @@ contract GenesisClaimTest is Test {
         // the claim itself never expires: years later, a fresh attestation still redeems it
         vm.warp(block.timestamp + 5 * 365 days);
         _claim(0, alice);
-        assertEq(sink.credited(alice), amounts[0]);
+        assertEq(alice.balance, amounts[0]);
     }
 
     function test_malformedSignatureReverts() public {
@@ -189,11 +179,9 @@ contract GenesisClaimTest is Test {
 
     function test_constructorRejectsZero() public {
         vm.expectRevert(GenesisClaim.ZeroAddress.selector);
-        new GenesisClaim(root, IReplaySink(address(0)), timelock, signer, CAP);
+        new GenesisClaim(root, address(0), signer, CAP);
         vm.expectRevert(GenesisClaim.ZeroAddress.selector);
-        new GenesisClaim(root, sink, address(0), signer, CAP);
-        vm.expectRevert(GenesisClaim.ZeroAddress.selector);
-        new GenesisClaim(root, sink, timelock, signer, 0);
+        new GenesisClaim(root, timelock, signer, 0);
     }
 
     // GC1: an internal node (64 bytes) must not verify as a leaf, even for a holder of the signer.
@@ -206,13 +194,14 @@ contract GenesisClaimTest is Test {
         bytes memory att = _attest(signerKey, k, alice, amt, dl);
         vm.expectRevert(GenesisClaim.BadProof.selector);
         claim.claim(k, amt, new bytes32[](0), alice, dl, att);
-        assertEq(sink.total(), 0);
+        assertEq(claim.paid(), 0);
     }
 
     // GC2: the leaf binds the chain; the same root on another chain pays nobody.
     function test_sameRootOtherChainPaysNothing() public {
         vm.chainId(96369);
-        GenesisClaim other = new GenesisClaim(root, new Sink(), timelock, signer, CAP);
+        GenesisClaim other = new GenesisClaim(root, timelock, signer, CAP);
+        _fund(other);
         uint256 dl = block.timestamp + 1 hours;
         bytes32 digest = keccak256(
             abi.encodePacked(
@@ -228,11 +217,11 @@ contract GenesisClaimTest is Test {
 
     // GC3: payouts never pass CAP, even for a tree that sums past it and a signer that attests.
     function test_totalNeverPassesCap() public {
-        Sink s2 = new Sink();
         // root whose two leaves each equal the cap: both verify, only one may pay
         bytes32 la = _leaf(keccak256("a"), 100 ether);
         bytes32 lb = _leaf(keccak256("b"), 100 ether);
-        GenesisClaim c = new GenesisClaim(_pair(la, lb), s2, timelock, signer, 150 ether);
+        GenesisClaim c = new GenesisClaim(_pair(la, lb), timelock, signer, 150 ether);
+        _fund(c);
         uint256 dl = block.timestamp + 1 hours;
         bytes32[] memory p = new bytes32[](1);
         p[0] = lb;
@@ -243,19 +232,20 @@ contract GenesisClaimTest is Test {
         bytes memory att = _attestFor(c, kb, alice, 100 ether, dl);
         vm.expectRevert(GenesisClaim.CapExceeded.selector);
         c.claim(kb, 100 ether, p, alice, dl, att);
-        assertEq(s2.total(), 100 ether);
+        assertEq(alice.balance, 100 ether);
         assertEq(c.paid(), 100 ether);
     }
 
     function test_fullTreePaysExactlyCap() public {
         for (uint256 i; i < 4; ++i) _claim(i, address(uint160(0x1000 + i)));
         assertEq(claim.paid(), CAP);
-        assertEq(sink.total(), CAP);
+        assertEq(claim.paid(), CAP);
     }
 
     // genesis may ship without a signer: claims stay closed until the DAO sets one
     function test_zeroSignerKeepsClaimsClosed() public {
-        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        GenesisClaim c = new GenesisClaim(root, timelock, address(0), CAP);
+        _fund(c);
         uint256 dl = block.timestamp + 1 hours;
         bytes memory att = _attestFor(c, keys[0], alice, amounts[0], dl);
         vm.expectRevert(GenesisClaim.BadAttestation.selector);
@@ -263,12 +253,13 @@ contract GenesisClaimTest is Test {
         vm.prank(timelock);
         c.setSigner(signer);
         c.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
-        assertEq(sink.credited(alice), amounts[0]);
+        assertEq(alice.balance, amounts[0]);
     }
 
     // Fail closed: with no signer set, no entry can be claimed, whoever submits and whatever they hold.
     function test_everyClaimRevertsWhileSignerIsZero() public {
-        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        GenesisClaim c = new GenesisClaim(root, timelock, address(0), CAP);
+        _fund(c);
         uint256 dl = block.timestamp + 1 hours;
         for (uint256 i; i < 4; ++i) {
             bytes memory good = _attestFor(c, keys[i], alice, amounts[i], dl);
@@ -278,14 +269,14 @@ contract GenesisClaimTest is Test {
             vm.expectRevert(GenesisClaim.BadAttestation.selector);
             c.claim(keys[i], amounts[i], _proof(i), alice, dl, new bytes(65));
         }
-        assertEq(sink.total(), 0);
         assertEq(c.paid(), 0);
     }
 
     // setSigner is the Timelock's alone: not the deployer, not an EOA, not the current signer, at any time.
     function testFuzz_setSignerOnlyTimelock(address caller, address next) public {
         vm.assume(caller != timelock && next != address(0));
-        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        GenesisClaim c = new GenesisClaim(root, timelock, address(0), CAP);
+        _fund(c);
         vm.prank(caller);
         vm.expectRevert(GenesisClaim.NotTimelock.selector);
         c.setSigner(next);
@@ -304,10 +295,72 @@ contract GenesisClaimTest is Test {
 
     function test_deployerCannotSetSigner() public {
         address deployer = address(this); // the test contract deploys it
-        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        GenesisClaim c = new GenesisClaim(root, timelock, address(0), CAP);
+        _fund(c);
         vm.prank(deployer);
         vm.expectRevert(GenesisClaim.NotTimelock.selector);
         c.setSigner(signer);
+    }
+
+    // ---- fund(): the one-leaf credit from the PoAI precompile ----------------------------
+
+    function _fresh() internal returns (GenesisClaim c) {
+        c = new GenesisClaim(root, timelock, signer, CAP);
+    }
+
+    function test_fundTwiceReverts() public {
+        vm.expectRevert(GenesisClaim.AlreadyFunded.selector);
+        claim.fund(new bytes32[](0));
+    }
+
+    function test_fundCreditsExactlyCapThroughThePrecompile() public {
+        GenesisClaim c = _fresh();
+        _anchor(c);
+        c.fund(new bytes32[](0));
+        assertEq(address(c).balance, CAP);
+        assertTrue(MockReplay(PRE).done(bytes32(uint256(uint160(address(c))))));
+    }
+
+    function test_fundWithWrongProofReverts() public {
+        GenesisClaim c = _fresh();
+        _anchor(c);
+        bytes32[] memory bad = new bytes32[](1);
+        bad[0] = keccak256("not a sibling");
+        vm.expectRevert(GenesisClaim.FundFailed.selector);
+        c.fund(bad);
+        assertFalse(c.funded());
+    }
+
+    function test_fundBeforeAnchorReverts() public {
+        _precompile(); // no root attested yet: ErrNoAnchor
+        GenesisClaim c = _fresh();
+        vm.expectRevert(GenesisClaim.FundFailed.selector);
+        c.fund(new bytes32[](0));
+        assertFalse(c.funded());
+    }
+
+    function test_fundForAnotherContractsRootReverts() public {
+        // the attested root names a different claim contract: this one's leaf is not in it
+        GenesisClaim c = _fresh();
+        _precompile();
+        MockReplay(PRE).attest(keccak256(abi.encodePacked(bytes32(uint256(1)), CAP)));
+        vm.expectRevert(GenesisClaim.FundFailed.selector);
+        c.fund(new bytes32[](0));
+    }
+
+    function test_claimBeforeFundReverts() public {
+        GenesisClaim c = _fresh();
+        uint256 dl = block.timestamp + 1 hours;
+        bytes memory att = _attestFor(c, keys[0], alice, amounts[0], dl);
+        vm.expectRevert(GenesisClaim.NotFunded.selector);
+        c.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
+        assertEq(alice.balance, 0);
+    }
+
+    function test_paidNeverExceedsBalanceOrCap() public {
+        for (uint256 i; i < 4; ++i) _claim(i, address(uint160(0x2000 + i)));
+        assertEq(claim.paid(), CAP);
+        assertEq(address(claim).balance, 0);
     }
 
     function _attestFor(GenesisClaim c, bytes32 key, address to, uint256 amount, uint256 dl)
@@ -336,7 +389,7 @@ contract GenesisClaimTest is Test {
             string memory base = string.concat(".chains.", vm.toString(uint256(ids[c])));
             bytes32 r = vm.parseJsonBytes32(j, string.concat(base, ".root"));
             vm.chainId(ids[c]);
-            GenesisClaim g = new GenesisClaim(r, new Sink(), timelock, signer, total);
+            GenesisClaim g = new GenesisClaim(r, timelock, signer, total);
             for (uint256 i; i < 3; ++i) {
                 string memory e = string.concat(base, ".sample[", vm.toString(i), "]");
                 bytes32 key = vm.parseJsonBytes32(j, string.concat(e, ".key"));

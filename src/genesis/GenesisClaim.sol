@@ -5,12 +5,6 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
-/// @notice Where a verified claim is paid: the PoAI crediting path (HIP-0001). The replay is mined
-/// by work, so the payout is a credit, never a transfer out of a pre-funded pool.
-interface IReplaySink {
-    function credit(address to, uint256 amount) external;
-}
-
 /// @title GenesisClaim
 /// @notice Redeems the historic usage replay. An entry is a leaf
 ///   keccak256(abi.encodePacked(LEAF_TAG, uint256 chainId, bytes32 key, uint256 amount))
@@ -23,8 +17,14 @@ interface IReplaySink {
 /// A claim never expires: there is no deadline on the entry, no sweep, no owner. The attestation
 /// carries a short deadline so a leaked signature cannot be replayed later; a holder who missed it
 /// asks IAM for a fresh one. What happens to entries nobody redeems is a DAO decision, taken by
-/// proposal against the sink; this contract cannot forfeit them.
+/// proposal; this contract cannot forfeit them (it has no sweep).
 contract GenesisClaim is EIP712 {
+    /// @notice The PoAI precompile (luxfi/precompile ai). Its `claimReplay` credits native $AI against the
+    /// claims root the A-chain attested for this chain, once per key.
+    address public constant PRECOMPILE = 0x0300000000000000000000000000000000000000;
+    /// @notice claimReplay(bytes32 key, uint256 amount, bytes32[] proof): key(32) || amount(32) || proof(32*m).
+    bytes4 public constant CLAIM_REPLAY = 0x0f000000;
+
     bytes32 public constant CLAIM_TYPEHASH =
         keccak256("Claim(bytes32 key,address recipient,uint256 amount,uint256 deadline)");
 
@@ -35,7 +35,6 @@ contract GenesisClaim is EIP712 {
     bytes32 public immutable ROOT;
     /// @notice Hard ceiling on the sum of everything this contract ever credits (wei).
     uint256 public immutable CAP;
-    IReplaySink public immutable SINK;
     /// @notice The only account that may rotate the IAM signer: the DAO Timelock.
     address public immutable TIMELOCK;
 
@@ -46,6 +45,10 @@ contract GenesisClaim is EIP712 {
     uint256 public paid;
     mapping(bytes32 key => bool) public claimed;
 
+    /// @notice True once the precompile has credited CAP to this contract.
+    bool public funded;
+
+    event Funded(uint256 amount);
     event Claimed(bytes32 indexed key, address indexed recipient, uint256 amount);
     event SignerSet(address indexed signer);
 
@@ -56,18 +59,37 @@ contract GenesisClaim is EIP712 {
     error BadProof();
     error BadAttestation();
     error CapExceeded();
+    error AlreadyFunded();
+    error NotFunded();
+    error FundFailed();
+    error PayFailed();
 
     /// @param signer_ the IAM attestation key; zero at genesis is allowed (claims stay closed until the DAO sets it).
-    constructor(bytes32 root, IReplaySink sink, address timelock, address signer_, uint256 cap)
+    constructor(bytes32 root, address timelock, address signer_, uint256 cap)
         EIP712("HanzoGenesisClaim", "1")
     {
-        if (address(sink) == address(0) || timelock == address(0) || cap == 0) revert ZeroAddress();
+        if (timelock == address(0) || cap == 0) revert ZeroAddress();
         ROOT = root;
-        SINK = sink;
         TIMELOCK = timelock;
         CAP = cap;
         signer = signer_;
         emit SignerSet(signer_);
+    }
+
+    /// @notice Pull the whole CAP from the PoAI precompile, once. The precompile checks `proof` against the
+    /// claims root attested for this chain, which is the one-leaf root keccak(pad32(address(this)) || CAP),
+    /// so `proof` is empty. The credit enters the precompile's supply table; nothing is pre-funded at genesis.
+    /// Anyone may call it; claims revert until it has succeeded.
+    function fund(bytes32[] calldata proof) external {
+        if (funded) revert AlreadyFunded();
+        funded = true;
+        (bool ok, bytes memory ret) = PRECOMPILE.call(
+            abi.encodePacked(CLAIM_REPLAY, bytes32(uint256(uint160(address(this)))), CAP, proof)
+        );
+        if (!ok || ret.length != 32 || abi.decode(ret, (uint256)) != CAP || address(this).balance < CAP) {
+            revert FundFailed();
+        }
+        emit Funded(CAP);
     }
 
     /// @notice Redeem `key` for `amount`, paid to `recipient`. Anyone may submit; the attestation
@@ -82,6 +104,7 @@ contract GenesisClaim is EIP712 {
     )
         external
     {
+        if (!funded) revert NotFunded();
         if (claimed[key]) revert AlreadyClaimed();
         if (block.timestamp > deadline) revert AttestationExpired();
         if (!MerkleProof.verifyCalldata(proof, ROOT, leaf(key, amount))) revert BadProof();
@@ -93,7 +116,8 @@ contract GenesisClaim is EIP712 {
 
         claimed[key] = true;
         paid += amount;
-        SINK.credit(recipient, amount);
+        (bool sent,) = recipient.call{value: amount}("");
+        if (!sent) revert PayFailed();
         emit Claimed(key, recipient, amount);
     }
 

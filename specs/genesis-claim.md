@@ -35,8 +35,8 @@ as everywhere else; this contract never sees a password or token). The attestati
     message : Claim(bytes32 key, address recipient, uint256 amount, uint256 deadline)
 
 signed by one secp256k1 signer key held in Hanzo KMS (KMS path recorded by ops, never the value).
-`claim()` checks, in order: not already claimed; `deadline` not past; the Merkle proof; the
-signature recovers to `signer`. Then it marks `key` claimed and credits `recipient`.
+`claim()` checks, in order: funded; not already claimed; `deadline` not past; the Merkle proof; the
+signature recovers to `signer`. Then it marks `key` claimed and pays `recipient` natively from the funded balance.
 
 - The signature binds `recipient`, so a relayer can submit but not redirect.
 - `key` and `amount` are signed, so an attestation for one entry cannot redeem another.
@@ -54,8 +54,13 @@ proposal against the sink; it is not a power of this contract.
 ## Open items for the owner
 
 1. IAM must expose the attestation endpoint and confirm the signer-key model (one key, KMS-held).
-2. The sink. `IReplaySink.credit(to, amount)` is the payout seam. $AI is native and the PoAI
-   precompile is its only minter; at luxfi/precompile v0.19.28 it has no replay-credit entry point.
-   Until it does, `HanzoGenesis` does not deploy GenesisClaim (a zero sink), and the contract never
-   relies on a genesis balance: a funded account would sit outside the precompile's supply table.
-3. The Merkle root comes from the A-chain replay ledger and is fixed at deploy.
+2. The credit path. $AI is native and the PoAI precompile (0x0300…0000, luxfi/precompile v0.19.29) is its
+   only minter. `fund(proof)` calls `claimReplay` (selector 0x0f000000, key(32) || amount(32) ||
+   proof) once with key = pad32(address(this)) and amount = CAP; the precompile checks the leaf
+   keccak256(key || amount) against the claims root the A-chain attested for the chain, and credits the
+   contract natively. That attested root is the ONE-leaf root `keccak256(pad32(claim) || CAP)`
+   (`HanzoGenesis.anchorRoot`), the same on every chain because the claim address is. The 1,254-leaf IAM
+   tree below lives only inside this contract. The anchor's Cumulative stays 81,314 AI; only CAP is
+   credited here, and the provider line is not claimable. No genesis balance, no external sink. Tested
+   against a mock of the entry point, not the real precompile.
+3. The IAM tree's roots come from the A-chain replay ledger and is fixed at deploy.
