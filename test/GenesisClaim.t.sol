@@ -3,6 +3,7 @@ pragma solidity ^0.8.31;
 
 import {Test} from "forge-std/Test.sol";
 import {GenesisClaim, IReplaySink} from "../src/genesis/GenesisClaim.sol";
+import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
 contract Sink is IReplaySink {
     mapping(address => uint256) public credited;
@@ -27,6 +28,11 @@ contract GenesisClaimTest is Test {
     uint256[4] amounts = [uint256(100 ether), 7 ether, 42 ether, 1 ether];
     bytes32[4] leaves;
     bytes32 root;
+    uint256 constant CAP = 150 ether; // the four entries sum to exactly this
+
+    function _leaf(bytes32 key, uint256 amount) internal view returns (bytes32) {
+        return keccak256(abi.encodePacked(keccak256("hanzo/genesis-claim/leaf/v1"), block.chainid, key, amount));
+    }
 
     function _pair(bytes32 a, bytes32 b) internal pure returns (bytes32) {
         return a < b ? keccak256(abi.encodePacked(a, b)) : keccak256(abi.encodePacked(b, a));
@@ -36,11 +42,11 @@ contract GenesisClaimTest is Test {
         signer = vm.addr(signerKey);
         for (uint256 i; i < 4; ++i) {
             keys[i] = keccak256(abi.encodePacked("iam-identity", i));
-            leaves[i] = keccak256(abi.encodePacked(keys[i], amounts[i]));
+            leaves[i] = _leaf(keys[i], amounts[i]);
         }
         root = _pair(_pair(leaves[0], leaves[1]), _pair(leaves[2], leaves[3]));
         sink = new Sink();
-        claim = new GenesisClaim(root, sink, timelock, signer);
+        claim = new GenesisClaim(root, sink, timelock, signer, CAP);
     }
 
     function _proof(uint256 i) internal view returns (bytes32[] memory p) {
@@ -77,7 +83,9 @@ contract GenesisClaimTest is Test {
     }
 
     function test_leafFormat() public view {
-        assertEq(leaves[0], keccak256(abi.encodePacked(keys[0], amounts[0])));
+        assertEq(leaves[0], _leaf(keys[0], amounts[0]));
+        assertEq(claim.leaf(keys[0], amounts[0]), leaves[0]);
+        assertEq(claim.LEAF_TAG(), keccak256("hanzo/genesis-claim/leaf/v1"));
     }
 
     function test_claimEveryLeaf() public {
@@ -181,11 +189,121 @@ contract GenesisClaimTest is Test {
 
     function test_constructorRejectsZero() public {
         vm.expectRevert(GenesisClaim.ZeroAddress.selector);
-        new GenesisClaim(root, IReplaySink(address(0)), timelock, signer);
+        new GenesisClaim(root, IReplaySink(address(0)), timelock, signer, CAP);
         vm.expectRevert(GenesisClaim.ZeroAddress.selector);
-        new GenesisClaim(root, sink, address(0), signer);
+        new GenesisClaim(root, sink, address(0), signer, CAP);
         vm.expectRevert(GenesisClaim.ZeroAddress.selector);
-        new GenesisClaim(root, sink, timelock, address(0));
+        new GenesisClaim(root, sink, timelock, signer, 0);
+    }
+
+    // GC1: an internal node (64 bytes) must not verify as a leaf, even for a holder of the signer.
+    function test_internalNodeIsNotALeaf() public {
+        bytes32 n01 = _pair(leaves[0], leaves[1]);
+        bytes32 n23 = _pair(leaves[2], leaves[3]);
+        (bytes32 k, bytes32 a) = n01 < n23 ? (n01, n23) : (n23, n01);
+        uint256 amt = uint256(a);
+        uint256 dl = block.timestamp + 1;
+        bytes memory att = _attest(signerKey, k, alice, amt, dl);
+        vm.expectRevert(GenesisClaim.BadProof.selector);
+        claim.claim(k, amt, new bytes32[](0), alice, dl, att);
+        assertEq(sink.total(), 0);
+    }
+
+    // GC2: the leaf binds the chain; the same root on another chain pays nobody.
+    function test_sameRootOtherChainPaysNothing() public {
+        vm.chainId(96369);
+        GenesisClaim other = new GenesisClaim(root, new Sink(), timelock, signer, CAP);
+        uint256 dl = block.timestamp + 1 hours;
+        bytes32 digest = keccak256(
+            abi.encodePacked(
+                "\x19\x01",
+                other.domainSeparator(),
+                keccak256(abi.encode(other.CLAIM_TYPEHASH(), keys[0], alice, amounts[0], dl))
+            )
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerKey, digest);
+        vm.expectRevert(GenesisClaim.BadProof.selector);
+        other.claim(keys[0], amounts[0], _proof(0), alice, dl, abi.encodePacked(r, s, v));
+    }
+
+    // GC3: payouts never pass CAP, even for a tree that sums past it and a signer that attests.
+    function test_totalNeverPassesCap() public {
+        Sink s2 = new Sink();
+        // root whose two leaves each equal the cap: both verify, only one may pay
+        bytes32 la = _leaf(keccak256("a"), 100 ether);
+        bytes32 lb = _leaf(keccak256("b"), 100 ether);
+        GenesisClaim c = new GenesisClaim(_pair(la, lb), s2, timelock, signer, 150 ether);
+        uint256 dl = block.timestamp + 1 hours;
+        bytes32[] memory p = new bytes32[](1);
+        p[0] = lb;
+        bytes32 ka = keccak256("a");
+        bytes32 kb = keccak256("b");
+        c.claim(ka, 100 ether, p, alice, dl, _attestFor(c, ka, alice, 100 ether, dl));
+        p[0] = la;
+        bytes memory att = _attestFor(c, kb, alice, 100 ether, dl);
+        vm.expectRevert(GenesisClaim.CapExceeded.selector);
+        c.claim(kb, 100 ether, p, alice, dl, att);
+        assertEq(s2.total(), 100 ether);
+        assertEq(c.paid(), 100 ether);
+    }
+
+    function test_fullTreePaysExactlyCap() public {
+        for (uint256 i; i < 4; ++i) _claim(i, address(uint160(0x1000 + i)));
+        assertEq(claim.paid(), CAP);
+        assertEq(sink.total(), CAP);
+    }
+
+    // genesis may ship without a signer: claims stay closed until the DAO sets one
+    function test_zeroSignerKeepsClaimsClosed() public {
+        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        uint256 dl = block.timestamp + 1 hours;
+        bytes memory att = _attestFor(c, keys[0], alice, amounts[0], dl);
+        vm.expectRevert(GenesisClaim.BadAttestation.selector);
+        c.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
+        vm.prank(timelock);
+        c.setSigner(signer);
+        c.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
+        assertEq(sink.credited(alice), amounts[0]);
+    }
+
+    function _attestFor(GenesisClaim c, bytes32 key, address to, uint256 amount, uint256 dl)
+        internal
+        view
+        returns (bytes memory)
+    {
+        bytes32 digest = keccak256(
+            abi.encodePacked(
+                "\x19\x01", c.domainSeparator(), keccak256(abi.encode(c.CLAIM_TYPEHASH(), key, to, amount, dl))
+            )
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerKey, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    // The committed per-chain roots, rebuilt from the 1,254-leaf ledger by script/claims_tree.py:
+    // sampled proofs verify on each chain, only on that chain, and the total is the cap.
+    function test_ledgerRootsVerifyPerChain() public {
+        string memory j = vm.readFile("deployments/genesis-claim-roots.json");
+        assertEq(vm.parseJsonUint(j, ".leaves"), 1254);
+        uint256 total = vm.parseUint(vm.parseJsonString(j, ".total_wei"));
+        assertEq(total, 64_353_800_000_000_000_000_000);
+        uint64[3] memory ids = [uint64(36962), 36963, 36964];
+        for (uint256 c; c < 3; ++c) {
+            string memory base = string.concat(".chains.", vm.toString(uint256(ids[c])));
+            bytes32 r = vm.parseJsonBytes32(j, string.concat(base, ".root"));
+            vm.chainId(ids[c]);
+            GenesisClaim g = new GenesisClaim(r, new Sink(), timelock, signer, total);
+            for (uint256 i; i < 3; ++i) {
+                string memory e = string.concat(base, ".sample[", vm.toString(i), "]");
+                bytes32 key = vm.parseJsonBytes32(j, string.concat(e, ".key"));
+                uint256 amt = vm.parseUint(vm.parseJsonString(j, string.concat(e, ".amount_wei")));
+                bytes32[] memory pr = vm.parseJsonBytes32Array(j, string.concat(e, ".proof"));
+                assertEq(g.leaf(key, amt), vm.parseJsonBytes32(j, string.concat(e, ".leaf")));
+                assertTrue(MerkleProof.verify(pr, r, g.leaf(key, amt)), "own chain");
+                bytes32 other = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(ids[(c + 1) % 3])), ".root"));
+                assertFalse(MerkleProof.verify(pr, other, g.leaf(key, amt)), "other chain root");
+            }
+        }
     }
 
     function test_noWayToForfeit() public view {

@@ -5,26 +5,31 @@ import {Script, console2} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IVotes} from "@openzeppelin/contracts/governance/utils/IVotes.sol";
 import {WLUX} from "@luxfi/tokens/WLUX.sol";
-import {DLUX} from "@luxfi/governance/DLUX.sol";
-import {DLUXMinter} from "@luxfi/governance/DLUXMinter.sol";
+import {GovToken} from "@luxfi/governance/GovToken.sol";
+import {GovMinter} from "@luxfi/governance/GovMinter.sol";
 import {VeVotes} from "@luxfi/governance/VeVotes.sol";
 import {Governor} from "@luxfi/governance/Governor.sol";
 import {Timelock} from "@luxfi/governance/Timelock.sol";
 import {LiquidLUX} from "@luxfi/liquid/LiquidLUX.sol";
 import {PoAIParams} from "@luxfi/ai/governance/PoAIParams.sol";
+import {GenesisClaim, IReplaySink} from "../src/genesis/GenesisClaim.sol";
 
-/// @notice The Hanzo governance stack as a genesis fragment (LP-3002 instantiated for $AI):
-///   WAI (wrapped native AI) -> SI (stake-earned governance) -> xSI (fee share) | veSI (vote lock) ->
-///   Governor -> Timelock -> PoAIParams.
+/// @notice The Hanzo governance stack as a genesis fragment (LP-3004 instantiated for $AI):
+///   WAI (wrapped native AI) -> SI (GovToken) -> xSI (fees) | veSI (votes, locks SI) ->
+///   Governor -> Timelock -> PoAIParams, the SI emission controller (GovMinter) and, when a replay
+///   credit sink is given, GenesisClaim.
 /// Every contract is generic and lives in luxfi/standard; this file only names and wires them.
 /// Addresses come from (DEPLOYER, nonce), so they are the same on every machine for a given
-/// `genesisStart`. Run:  forge script script/HanzoGenesis.s.sol --sig 'run(uint64)' 1789776000
-/// (1789776000 = 2026-09-19T00:00:00Z, era 0 start; the replay back-dates daily epochs from it)
-/// Writes deployments/hanzo-genesis-state.json (code + storage of every account).
+/// (`genesisStart`, `chainId`, `signer`, `sink`). There is no premine: every supply is zero and no
+/// account holds native AI. Run:
+///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,address)' 1789776000 36963 <iamSigner|0> <sink|0>
+/// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
+/// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
 /// Every number below marked PROPOSAL is the owner's to confirm; nothing else is invented.
 contract HanzoGenesis is Script {
     /// @dev Nobody holds a key for this address; it only fixes the CREATE addresses.
     address public constant DEPLOYER = 0x000000000000000000000000000000000000A100;
+    uint64 public constant MAINNET = 36963;
 
     uint256 public constant TIMELOCK_DELAY = 2 days; //  PROPOSAL
     uint48 public constant VOTING_DELAY = 1 days; //     PROPOSAL
@@ -35,40 +40,54 @@ contract HanzoGenesis is Script {
     struct Stack {
         Timelock timelock;
         WLUX wai;
-        DLUX si;
+        GovToken si;
         LiquidLUX xsi;
         VeVotes vesi;
         Governor governor;
         PoAIParams params;
-        DLUXMinter aiMinter;
+        GovMinter minter;
+        GenesisClaim claim; // zero unless a sink was given
     }
 
-    function run(uint64 genesisStart) external {
-        Stack memory s = deploy(genesisStart);
-        console2.log("genesisStart", genesisStart);
-        console2.log("Timelock   ", address(s.timelock));
-        console2.log("WAI        ", address(s.wai));
-        console2.log("SI         ", address(s.si));
-        console2.log("xSI        ", address(s.xsi));
-        console2.log("veSI       ", address(s.vesi));
-        console2.log("Governor   ", address(s.governor));
-        console2.log("PoAIParams ", address(s.params));
-        console2.log("AIMinter   ", address(s.aiMinter));
-        vm.dumpState("deployments/hanzo-genesis-state.json");
+    function run(uint64 genesisStart, uint64 chainId, address signer, address sink) external {
+        Stack memory s = deploy(genesisStart, chainId, signer, sink);
+        string memory k = "addrs";
+        vm.serializeAddress(k, "deployer", DEPLOYER);
+        vm.serializeUint(k, "chainId", chainId);
+        vm.serializeUint(k, "genesisStart", genesisStart);
+        vm.serializeAddress(k, "Timelock", address(s.timelock));
+        vm.serializeAddress(k, "WAI", address(s.wai));
+        vm.serializeAddress(k, "SI", address(s.si));
+        vm.serializeAddress(k, "xSI", address(s.xsi));
+        vm.serializeAddress(k, "veSI", address(s.vesi));
+        vm.serializeAddress(k, "Governor", address(s.governor));
+        vm.serializeAddress(k, "PoAIParams", address(s.params));
+        if (address(s.claim) != address(0)) vm.serializeAddress(k, "GenesisClaim", address(s.claim));
+        string memory out = vm.serializeAddress(k, "GovMinter", address(s.minter));
+        string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
+        vm.writeJson(out, string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
+        vm.dumpState(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
+        console2.log("Timelock", address(s.timelock));
+        console2.log("SI", address(s.si));
     }
 
     /// @notice Deploys and wires the stack from DEPLOYER at nonce 0, then hands every role away.
-    function deploy(uint64 genesisStart) public returns (Stack memory s) {
+    /// `signer` is the KMS-held IAM attestation key (zero: claims stay closed until the DAO sets it);
+    /// `sink` is the PoAI replay-credit entry point (zero: GenesisClaim is not deployed).
+    function deploy(uint64 genesisStart, uint64 chainId, address signer, address sink) public returns (Stack memory s) {
+        require(chainId == 36962 || chainId == 36963 || chainId == 36964, "hanzo chain");
+        vm.chainId(chainId);
+        vm.warp(genesisStart);
         vm.startPrank(DEPLOYER);
         vm.setNonce(DEPLOYER, 0);
 
         address[] memory none = new address[](0);
         address[] memory anyone = new address[](1);
-        s.timelock = new Timelock(TIMELOCK_DELAY, none, anyone, DEPLOYER); //                           nonce 0
-        s.wai = new WLUX("Wrapped AI", "WAI"); //                                                       nonce 1
-        s.si = new DLUX(address(s.wai), address(s.timelock), address(s.timelock), "SI", "SI"); //        nonce 2
+        s.timelock = new Timelock(TIMELOCK_DELAY, none, anyone, DEPLOYER); //                         nonce 0
+        s.wai = new WLUX("Wrapped AI", "WAI"); //                                                     nonce 1
+        s.si = new GovToken("SI", "SI", address(s.timelock)); //                                      nonce 2
         s.xsi = new LiquidLUX(address(s.si), address(s.timelock), address(s.timelock), "xSI", "xSI"); // nonce 3
-        s.vesi = new VeVotes(IERC20(address(s.si)), "Vote-Escrowed SI", "veSI"); //                     nonce 4 (locks SI, not xSI)
+        s.vesi = new VeVotes(IERC20(address(s.si)), "veSI", "veSI"); //                               nonce 4 (locks SI, not xSI)
         s.governor = new Governor(
             "Hanzo DAO",
             IVotes(address(s.vesi)),
@@ -78,11 +97,17 @@ contract HanzoGenesis is Script {
             PROPOSAL_THRESHOLD,
             QUORUM_PERCENT,
             0
-        ); //                                                                                           nonce 5
-        s.params = new PoAIParams(address(s.timelock), genesisStart); //                                nonce 6
-        s.aiMinter = new DLUXMinter(
+        ); //                                                                                         nonce 5
+        s.params = new PoAIParams(address(s.timelock), genesisStart); //                              nonce 6
+        s.minter = new GovMinter(
             address(s.si), address(s.wai), address(s.timelock), address(s.timelock), address(s.timelock)
-        ); //                                                                                           nonce 7
+        ); //                                                                                         nonce 7
+        if (sink != address(0)) {
+            string memory j = vm.readFile("deployments/genesis-claim-roots.json");
+            bytes32 root = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(chainId)), ".root"));
+            uint256 cap = vm.parseUint(vm.parseJsonString(j, ".total_wei"));
+            s.claim = new GenesisClaim(root, IReplaySink(sink), address(s.timelock), signer, cap); //   nonce 8
+        }
 
         // The Governor proposes; the Timelock executes; nobody keeps an admin key.
         s.timelock.grantRole(s.timelock.PROPOSER_ROLE(), address(s.governor));
@@ -93,7 +118,7 @@ contract HanzoGenesis is Script {
         s.xsi.renounceRole(s.xsi.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         s.timelock.renounceRole(s.timelock.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         vm.stopPrank();
-        // The AI minter's right to mint SI is itself a DAO act (grant MINTER_ROLE via proposal);
+        // The minter's right to mint SI is itself a DAO act (grant MINTER_ROLE via proposal);
         // genesis does not pre-grant it, so SI starts with zero supply.
     }
 }

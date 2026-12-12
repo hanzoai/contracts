@@ -8,10 +8,22 @@ attestation below is this repo's proposal and needs IAM's owner to confirm it.
 The replay of cloud usage before genesis is earned by work, so it is mined, not granted. Each entry
 is a leaf in a sorted-pair keccak Merkle tree:
 
-    leaf = keccak256(abi.encodePacked(bytes32 key, uint256 amount))
+    leaf = keccak256(abi.encodePacked(LEAF_TAG, uint256 chainId, bytes32 key, uint256 amount))
+    LEAF_TAG = keccak256("hanzo/genesis-claim/leaf/v1")
 
-`key` names the IAM identity the usage belongs to. Internal nodes hash the two children in sorted
-order, so a proof is a plain list of siblings (OpenZeppelin `MerkleProof`).
+`key` names the IAM identity the usage belongs to. A leaf is 128 bytes and an internal node 64, so
+a node can never verify as a leaf, and the tag keeps the two spaces apart by construction. The chain
+id is in the leaf: each chain (36962, 36963, 36964) has its own root, and one chain's proof pays
+nothing on another. Internal nodes hash the two children in sorted order, so a proof is a plain list
+of siblings (OpenZeppelin `MerkleProof`). `script/claims_tree.py` builds the trees from the replay
+ledger's `claims.csv`; `deployments/genesis-claim-roots.json` records the roots, the total and the
+ledger's sha256.
+
+## Cap
+
+`CAP` is an immutable ceiling on everything the contract ever credits (the ledger's user total,
+64,353.8 AI). `claim()` reverts `CapExceeded` past it, whatever the tree or the signer says. The
+provider line of the ledger is a separate allocation and is not part of this contract.
 
 ## How IAM binding is verified
 
@@ -30,10 +42,8 @@ signature recovers to `signer`. Then it marks `key` claimed and credits `recipie
 - `key` and `amount` are signed, so an attestation for one entry cannot redeem another.
 - `deadline` bounds the signature only. It is not a claim TTL. A holder who misses it asks IAM for
   a fresh attestation; the entry is still there.
-- Leaves and internal nodes are both `keccak(64 bytes)`, so a leaf can in principle be confused with
-  an internal node. IAM signing only identities it issued closes that door: no one holds an
-  attestation for a hash that is not an identity.
-- The signer is rotated only by the DAO Timelock (`setSigner`), on KMS key rotation.
+- The signer is rotated only by the DAO Timelock (`setSigner`), on KMS key rotation. Genesis may ship
+  with no signer (zero): every claim then reverts until the DAO sets one.
 
 ## No expiry, no sweep
 
@@ -45,6 +55,7 @@ proposal against the sink; it is not a power of this contract.
 
 1. IAM must expose the attestation endpoint and confirm the signer-key model (one key, KMS-held).
 2. The sink. `IReplaySink.credit(to, amount)` is the payout seam. $AI is native and the PoAI
-   precompile is its only minter; the precompile has no replay-credit entry point yet. Until it
-   does, the sink is whatever the A-chain/precompile exposes for replay crediting.
+   precompile is its only minter; at luxfi/precompile v0.19.28 it has no replay-credit entry point.
+   Until it does, `HanzoGenesis` does not deploy GenesisClaim (a zero sink), and the contract never
+   relies on a genesis balance: a funded account would sit outside the precompile's supply table.
 3. The Merkle root comes from the A-chain replay ledger and is fixed at deploy.

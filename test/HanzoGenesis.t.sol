@@ -4,6 +4,11 @@ pragma solidity ^0.8.31;
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {HanzoGenesis} from "../script/HanzoGenesis.s.sol";
+import {GenesisClaim, IReplaySink} from "../src/genesis/GenesisClaim.sol";
+
+contract NullSink is IReplaySink {
+    function credit(address, uint256) external {}
+}
 
 contract HanzoGenesisTest is Test {
     uint64 constant START = 1_789_776_000; // 2026-09-19T00:00:00Z, era 0
@@ -17,7 +22,7 @@ contract HanzoGenesisTest is Test {
         g = new HanzoGenesis();
         deployer = g.DEPLOYER();
         fresh = vm.snapshotState();
-        s = g.deploy(START);
+        s = g.deploy(START, 36963, address(0), address(0));
     }
 
     function _all() internal view returns (address[8] memory a) {
@@ -29,7 +34,7 @@ contract HanzoGenesisTest is Test {
             address(s.vesi),
             address(s.governor),
             address(s.params),
-            address(s.aiMinter)
+            address(s.minter)
         ];
     }
 
@@ -49,7 +54,7 @@ contract HanzoGenesisTest is Test {
 
     function test_noSIMinterAtGenesis() public view {
         // SI mints only when the DAO grants the minter role by proposal.
-        assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), address(s.aiMinter)));
+        assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), address(s.minter)));
         assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), deployer));
     }
 
@@ -70,7 +75,7 @@ contract HanzoGenesisTest is Test {
         assertFalse(s.xsi.hasRole(s.xsi.DEFAULT_ADMIN_ROLE(), deployer));
         assertFalse(s.xsi.hasRole(s.xsi.EMERGENCY_ROLE(), deployer));
         assertFalse(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), deployer));
-        assertFalse(s.aiMinter.hasRole(s.aiMinter.DEFAULT_ADMIN_ROLE(), deployer));
+        assertFalse(s.minter.hasRole(s.minter.DEFAULT_ADMIN_ROLE(), deployer));
     }
 
     function test_timelockAdministersItself() public view {
@@ -84,7 +89,7 @@ contract HanzoGenesisTest is Test {
         assertTrue(s.xsi.hasRole(s.xsi.DEFAULT_ADMIN_ROLE(), tl));
         assertTrue(s.xsi.hasRole(s.xsi.EMERGENCY_ROLE(), tl));
         assertTrue(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), tl));
-        assertTrue(s.aiMinter.hasRole(s.aiMinter.DEFAULT_ADMIN_ROLE(), tl));
+        assertTrue(s.minter.hasRole(s.minter.DEFAULT_ADMIN_ROLE(), tl));
         assertEq(s.params.TIMELOCK(), tl);
         assertEq(s.params.GENESIS_START(), START);
         assertEq(s.timelock.getMinDelay(), g.TIMELOCK_DELAY());
@@ -120,7 +125,7 @@ contract HanzoGenesisTest is Test {
 
     function test_emissionDefaults() public view {
         PoAIParamsLike.Params memory c = PoAIParamsLike(address(s.params)).current();
-        assertEq(c.ceiling, 0, "no per-request ceiling");
+        assertEq(c.ceiling, 1 ether, "per-request ceiling 1 AI");
         assertEq(c.userBps, 7000);
         assertEq(c.providerBps, 3000);
         assertEq(c.eraEpochs, 1461);
@@ -143,7 +148,7 @@ contract HanzoGenesisTest is Test {
         assertEq(vm.parseJsonAddress(j, ".veSI"), address(s.vesi));
         assertEq(vm.parseJsonAddress(j, ".Governor"), address(s.governor));
         assertEq(vm.parseJsonAddress(j, ".PoAIParams"), address(s.params));
-        assertEq(vm.parseJsonAddress(j, ".AIMinter_WAI"), address(s.aiMinter));
+        assertEq(vm.parseJsonAddress(j, ".GovMinter"), address(s.minter));
     }
 
     function test_addressesAreCreateFromDeployer() public view {
@@ -156,7 +161,7 @@ contract HanzoGenesisTest is Test {
     function test_addressesIndependentOfGenesisStart() public {
         address[8] memory first = _all();
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START + 1 days);
+        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36963, address(0), address(0));
         address[8] memory second = [
             address(t.timelock),
             address(t.wai),
@@ -165,7 +170,7 @@ contract HanzoGenesisTest is Test {
             address(t.vesi),
             address(t.governor),
             address(t.params),
-            address(t.aiMinter)
+            address(t.minter)
         ];
         for (uint256 i; i < 8; ++i) {
             assertEq(first[i], second[i]);
@@ -181,6 +186,72 @@ contract HanzoGenesisTest is Test {
             string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
             assertEq(keccak256(vm.parseJsonBytes(j, string.concat(key, ".code"))), keccak256(a[i].code), "code");
             assertEq(vm.parseJsonUint(j, string.concat(key, ".balance")), 0, "balance");
+        }
+    }
+
+    // ---- GenesisClaim in the fragment (GC0 seam) ------------------------------------------
+
+    function test_noClaimWithoutSink() public view {
+        assertEq(address(s.claim), address(0));
+    }
+
+    function test_claimDeployedWithChainRootAndCap() public {
+        string memory j = vm.readFile("deployments/genesis-claim-roots.json");
+        uint64[3] memory ids = [uint64(36962), 36963, 36964];
+        address sink = address(new NullSink());
+        address iam = makeAddr("iam");
+        for (uint256 c; c < 3; ++c) {
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam, sink);
+            GenesisClaim gc = t.claim;
+            assertEq(address(gc), vm.computeCreateAddress(deployer, 8), "nonce 8");
+            assertEq(
+                gc.ROOT(), vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(ids[c])), ".root"))
+            );
+            assertEq(gc.CAP(), 64_353_800_000_000_000_000_000);
+            assertEq(gc.TIMELOCK(), address(t.timelock));
+            assertEq(address(gc.SINK()), sink);
+            assertEq(gc.signer(), iam);
+            assertEq(address(gc).balance, 0, "no genesis balance");
+            assertEq(deployer.balance, 0);
+        }
+    }
+
+    function test_addressesAreTheSameOnEveryChain() public {
+        address[8] memory first = _all();
+        uint64[2] memory ids = [uint64(36962), 36964];
+        for (uint256 c; c < 2; ++c) {
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
+            assertEq(address(t.si), first[2]);
+            assertEq(address(t.governor), first[5]);
+        }
+    }
+
+    function test_committedFragmentsMatchBuildOnEveryChain() public {
+        uint64[3] memory ids = [uint64(36962), 36963, 36964];
+        for (uint256 c; c < 3; ++c) {
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
+            string memory sfx = ids[c] == 36963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
+            string memory st = vm.readFile(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
+            address[8] memory a = [
+                address(t.timelock),
+                address(t.wai),
+                address(t.si),
+                address(t.xsi),
+                address(t.vesi),
+                address(t.governor),
+                address(t.params),
+                address(t.minter)
+            ];
+            for (uint256 i; i < 8; ++i) {
+                string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
+                assertEq(keccak256(vm.parseJsonBytes(st, string.concat(key, ".code"))), keccak256(a[i].code));
+            }
+            string memory ad = vm.readFile(string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
+            assertEq(vm.parseJsonUint(ad, ".chainId"), ids[c]);
+            assertEq(vm.parseJsonAddress(ad, ".Governor"), address(t.governor));
         }
     }
 }
