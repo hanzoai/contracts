@@ -266,6 +266,50 @@ contract GenesisClaimTest is Test {
         assertEq(sink.credited(alice), amounts[0]);
     }
 
+    // Fail closed: with no signer set, no entry can be claimed, whoever submits and whatever they hold.
+    function test_everyClaimRevertsWhileSignerIsZero() public {
+        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        uint256 dl = block.timestamp + 1 hours;
+        for (uint256 i; i < 4; ++i) {
+            bytes memory good = _attestFor(c, keys[i], alice, amounts[i], dl);
+            vm.expectRevert(GenesisClaim.BadAttestation.selector);
+            c.claim(keys[i], amounts[i], _proof(i), alice, dl, good);
+            // an empty or malformed attestation recovers to address(0) or errors; neither passes
+            vm.expectRevert(GenesisClaim.BadAttestation.selector);
+            c.claim(keys[i], amounts[i], _proof(i), alice, dl, new bytes(65));
+        }
+        assertEq(sink.total(), 0);
+        assertEq(c.paid(), 0);
+    }
+
+    // setSigner is the Timelock's alone: not the deployer, not an EOA, not the current signer, at any time.
+    function testFuzz_setSignerOnlyTimelock(address caller, address next) public {
+        vm.assume(caller != timelock && next != address(0));
+        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        vm.prank(caller);
+        vm.expectRevert(GenesisClaim.NotTimelock.selector);
+        c.setSigner(next);
+        assertEq(c.signer(), address(0));
+        vm.prank(timelock);
+        c.setSigner(signer);
+        // once set, the same holds: no swap except through the Timelock
+        vm.prank(caller);
+        vm.expectRevert(GenesisClaim.NotTimelock.selector);
+        c.setSigner(next);
+        vm.prank(signer);
+        vm.expectRevert(GenesisClaim.NotTimelock.selector);
+        c.setSigner(next);
+        assertEq(c.signer(), signer);
+    }
+
+    function test_deployerCannotSetSigner() public {
+        address deployer = address(this); // the test contract deploys it
+        GenesisClaim c = new GenesisClaim(root, sink, timelock, address(0), CAP);
+        vm.prank(deployer);
+        vm.expectRevert(GenesisClaim.NotTimelock.selector);
+        c.setSigner(signer);
+    }
+
     function _attestFor(GenesisClaim c, bytes32 key, address to, uint256 amount, uint256 dl)
         internal
         view
