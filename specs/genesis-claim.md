@@ -100,3 +100,10 @@ proposal against the sink; it is not a power of this contract.
 ## Fragments and the genesis timestamp
 
 `HanzoGenesis.run(genesisStart, genesisTimestamp, chainId, signer, keyHashes)` builds a fragment. `genesisStart` is era 0 of the PoAI schedule; `genesisTimestamp` is block 0, and the Guardian sunset and the Governor's guardian term are `genesisTimestamp + 365 days`. Zero is refused. `REHEARSAL_TIMESTAMP` (1800000000) is the placeholder: `run` logs REHEARSAL and labels the addresses JSON, and mainnet (`36963`) refuses it, so a placeholder cannot become the real sunset. The mainnet rehearsal is `rehearseMainnet`, written under `deployments/rehearsal/`. Guardian key hashes (public) are in `deployments/guardian-key-hashes.json`; five distinct nonzero hashes are required on every chain.
+
+## Consumer notes (chain genesis builders)
+
+- **Per network.** The state and addresses files are per network, because the Guardian's code carries that network's key hashes and sunset. Names: `deployments/hanzo-genesis-state-<chainId>.json` and `deployments/hanzo-genesis-addresses-<chainId>.json` for 36962 and 36964. Mainnet (36963): the rehearsal pair is `deployments/rehearsal/hanzo-genesis-{state,addresses}-36963.json`; the launch pair is written without a suffix, `deployments/hanzo-genesis-{state,addresses}.json`. Load the pair that matches the chain id, never another network's.
+- **Chain config beyond what Hanzo chains already carry.** Shanghai, Cancun and the EVM timestamp at 0 are already set. The one added key is `"mldsaConfig": {"blockTimestamp": 0}`. Without it the ML-DSA precompile (`0x…12202`) is absent and every Guardian verify reads invalid.
+- **Go-EVM names.** `durangoTimestamp` and `quasarTimestamp` in `deployments/hanzo-chain-config*.json` are Go-EVM names (Shanghai/Cancun activation). They are not required for hanzo-chain; a parser that does not read them may ignore them.
+- Fragments carry no balances: every genesis balance is zero (the claims pool arrives through `fund()` from the PoAI precompile, which `aiMiningConfig` enables).
