@@ -10,7 +10,7 @@ import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
  * @title DeployIdentitySystem
  * @dev Deploy the identity system: HanzoRegistry (UUPS) and AIFaucet, priced in WAI.
  * $AI is the native coin with no premine, so there is no token to deploy: WAI is the wrapped
- * form from deployments/hanzo-genesis-addresses.json, passed as WAI=0x...
+ * form from deployments/hanzo-genesis-addresses-<chainId>.json, passed as WAI=0x...
  *
  * Usage:
  * forge script script/DeployIdentity.s.sol:DeployIdentitySystem --rpc-url $RPC_URL --broadcast

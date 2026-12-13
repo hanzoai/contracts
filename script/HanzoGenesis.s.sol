@@ -24,7 +24,7 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 /// account holds native AI. Run:
 ///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,uint64,address,bytes32[5])' 1789776000 <genesisTimestamp> 36963 <iamSigner|0> '[<h1>,<h2>,<h3>,<h4>,<h5>]'
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
-/// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
+/// Writes deployments/hanzo-genesis-{addresses,state,chain-config}-<chainId>.json for every network.
 /// 36963 refuses to generate without the five Guardian key hashes; 36962 and 36964 may go without, labelled
 /// `guardianStatus` in the addresses JSON.
 /// Needs a chain with Shanghai and Cancun active from genesis (durangoTimestamp and quasarTimestamp 0):
@@ -72,7 +72,7 @@ contract HanzoGenesis is Script {
         external
     {
         Stack memory s = deploy(genesisStart, genesisTimestamp, chainId, signer, guardianKeyHashes);
-        string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
+        string memory sfx = string.concat("-", vm.toString(uint256(chainId)));
         _emit(s, genesisStart, genesisTimestamp, chainId, signer, "deployments/", sfx);
     }
 
@@ -135,7 +135,7 @@ contract HanzoGenesis is Script {
     /// can be committed ahead of its fragment.
     function runChainConfig(uint64 chainId) external {
         require(chainId == 36_962 || chainId == 36_963 || chainId == 36_964, "hanzo chain");
-        string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
+        string memory sfx = string.concat("-", vm.toString(uint256(chainId)));
         vm.writeJson(chainConfig(chainId), string.concat("deployments/hanzo-chain-config", sfx, ".json"));
     }
 

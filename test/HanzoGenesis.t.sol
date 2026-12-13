@@ -413,6 +413,14 @@ contract HanzoGenesisTest is Test {
         g.deploy(START, START, 36_963, address(0), _none());
     }
 
+    /// One naming rule for every network, and no launch fragment before a real block-0 timestamp exists.
+    function test_noLaunchFragmentBeforeLaunch() public view {
+        assertFalse(vm.exists("deployments/hanzo-genesis-state-36963.json"), "launch state");
+        assertFalse(vm.exists("deployments/hanzo-genesis-addresses-36963.json"), "launch addresses");
+        assertFalse(vm.exists("deployments/hanzo-genesis-state.json"), "unsuffixed state");
+        assertFalse(vm.exists("deployments/hanzo-chain-config.json"), "unsuffixed config");
+    }
+
     function test_committedFragmentsCarryTheGuardian() public view {
         uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
@@ -658,8 +666,7 @@ contract HanzoGenesisTest is Test {
     function test_chainConfigFragmentsCarryTheRequirements() public view {
         uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
-            string memory sfx = ids[c] == 36_963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
-            string memory f = string.concat("deployments/hanzo-chain-config", sfx, ".json");
+            string memory f = string.concat("deployments/hanzo-chain-config-", vm.toString(uint256(ids[c])), ".json");
             assertTrue(vm.exists(f), string.concat("missing ", f));
             string memory j = vm.readFile(f);
             assertEq(vm.parseJsonUint(j, ".chainId"), ids[c]);

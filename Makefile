@@ -27,7 +27,7 @@ fmt: ## Format Solidity
 fmt-check: ## Fail if Solidity is unformatted
 	forge fmt --check
 
-genesis: ## Regenerate deployments/hanzo-genesis-state.json (era 0 start 2026-09-19T00:00:00Z)
+genesis: ## Regenerate deployments/hanzo-genesis-state-<chainId>.json (era 0 start 2026-09-19T00:00:00Z)
 	forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,uint64,address,bytes32[5])' <genesisStart> <genesisTimestamp> <chainId> <signer|0> '[<5 key hashes>]'
 
 abi: build ## Extract ABIs into abi/ for the npm package
