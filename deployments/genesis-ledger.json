@@ -1,0 +1,10 @@
+{
+ "claims_csv_sha256": "9c6e5bef63e5400ac6b1ebc9696bcae6f92232755d699fb3aa88a79283c44aab",
+ "merkle_root": "0xc08cb4d9c8ca3b2a39f3f71a4765a41caa598c94c9ca9a46494a73e560aa40dc",
+ "leaves": 1254,
+ "user_wei": "64353800000000000000000",
+ "epochs": 85,
+ "provider_wei": "16960200000000000000000",
+ "total_wei": "81314000000000000000000",
+ "attestations_sha256": "4469ae53d71d65c9f8f312417cd436f38658e73620d4e5bf8f5c648ccfca0775"
+}
