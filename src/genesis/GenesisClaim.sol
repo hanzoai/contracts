@@ -68,9 +68,7 @@ contract GenesisClaim is EIP712 {
     error PayFailed();
 
     /// @param signer_ the IAM attestation key; zero at genesis is allowed (claims stay closed until the DAO sets it).
-    constructor(bytes32 root, address timelock, address signer_, uint256 cap)
-        EIP712("HanzoGenesisClaim", "1")
-    {
+    constructor(bytes32 root, address timelock, address signer_, uint256 cap) EIP712("HanzoGenesisClaim", "1") {
         if (timelock == address(0) || cap == 0) revert ZeroAddress();
         ROOT = root;
         TIMELOCK = timelock;

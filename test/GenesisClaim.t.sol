@@ -199,7 +199,7 @@ contract GenesisClaimTest is Funding {
 
     // GC2: the leaf binds the chain; the same root on another chain pays nobody.
     function test_sameRootOtherChainPaysNothing() public {
-        vm.chainId(96369);
+        vm.chainId(96_369);
         GenesisClaim other = new GenesisClaim(root, timelock, signer, CAP);
         _fund(other);
         uint256 dl = block.timestamp + 1 hours;
@@ -237,7 +237,9 @@ contract GenesisClaimTest is Funding {
     }
 
     function test_fullTreePaysExactlyCap() public {
-        for (uint256 i; i < 4; ++i) _claim(i, address(uint160(0x1000 + i)));
+        for (uint256 i; i < 4; ++i) {
+            _claim(i, address(uint160(0x1000 + i)));
+        }
         assertEq(claim.paid(), CAP);
         assertEq(claim.paid(), CAP);
     }
@@ -365,12 +367,20 @@ contract GenesisClaimTest is Funding {
     }
 
     function test_paidNeverExceedsBalanceOrCap() public {
-        for (uint256 i; i < 4; ++i) _claim(i, address(uint160(0x2000 + i)));
+        for (uint256 i; i < 4; ++i) {
+            _claim(i, address(uint160(0x2000 + i)));
+        }
         assertEq(claim.paid(), CAP);
         assertEq(address(claim).balance, 0);
     }
 
-    function _attestFor(GenesisClaim c, bytes32 key, address to, uint256 amount, uint256 dl)
+    function _attestFor(
+        GenesisClaim c,
+        bytes32 key,
+        address to,
+        uint256 amount,
+        uint256 dl
+    )
         internal
         view
         returns (bytes memory)
@@ -391,7 +401,7 @@ contract GenesisClaimTest is Funding {
         assertEq(vm.parseJsonUint(j, ".leaves"), 1254);
         uint256 total = vm.parseUint(vm.parseJsonString(j, ".total_wei"));
         assertEq(total, 64_353_800_000_000_000_000_000);
-        uint64[3] memory ids = [uint64(36962), 36963, 36964];
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
             string memory base = string.concat(".chains.", vm.toString(uint256(ids[c])));
             bytes32 r = vm.parseJsonBytes32(j, string.concat(base, ".root"));
@@ -404,7 +414,8 @@ contract GenesisClaimTest is Funding {
                 bytes32[] memory pr = vm.parseJsonBytes32Array(j, string.concat(e, ".proof"));
                 assertEq(g.leaf(key, amt), vm.parseJsonBytes32(j, string.concat(e, ".leaf")));
                 assertTrue(MerkleProof.verify(pr, r, g.leaf(key, amt)), "own chain");
-                bytes32 other = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(ids[(c + 1) % 3])), ".root"));
+                bytes32 other =
+                    vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(ids[(c + 1) % 3])), ".root"));
                 assertFalse(MerkleProof.verify(pr, other, g.leaf(key, amt)), "other chain root");
             }
         }

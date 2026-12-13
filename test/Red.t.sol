@@ -22,7 +22,17 @@ contract RedClaim is Funding {
         return keccak256(abi.encodePacked(keccak256("hanzo/genesis-claim/leaf/v1"), block.chainid, key, amount));
     }
 
-    function _att(GenesisClaim c, bytes32 key, address to, uint256 amt, uint256 dl) internal view returns (bytes memory) {
+    function _att(
+        GenesisClaim c,
+        bytes32 key,
+        address to,
+        uint256 amt,
+        uint256 dl
+    )
+        internal
+        view
+        returns (bytes memory)
+    {
         bytes32 d = keccak256(
             abi.encodePacked(
                 "\x19\x01", c.domainSeparator(), keccak256(abi.encode(c.CLAIM_TYPEHASH(), key, to, amt, dl))
@@ -74,7 +84,7 @@ contract RedClaim is Funding {
     function test_sameRootTwoChainsPaysOnce() public {
         bytes32 k = keccak256("alice-iam");
         uint256 amt = 1000 ether;
-        vm.chainId(36963);
+        vm.chainId(36_963);
         bytes32 leaf36963 = _leaf(k, amt);
         bytes32 other = keccak256("pad");
         bytes32 root = _pair(leaf36963, other);
@@ -84,7 +94,7 @@ contract RedClaim is Funding {
         _fund(c1);
         uint256 dl = block.timestamp + 1;
         c1.claim(k, amt, p, eve, dl, _att(c1, k, eve, amt, dl));
-        vm.chainId(96369);
+        vm.chainId(96_369);
         GenesisClaim c2 = new GenesisClaim(root, address(0x71), vm.addr(iamKey), amt);
         _fund(c2);
         bytes memory att = _att(c2, k, eve, amt, dl);

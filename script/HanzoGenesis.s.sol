@@ -30,7 +30,7 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 contract HanzoGenesis is Script {
     /// @dev Nobody holds a key for this address; it only fixes the CREATE addresses.
     address public constant DEPLOYER = 0x000000000000000000000000000000000000A100;
-    uint64 public constant MAINNET = 36963;
+    uint64 public constant MAINNET = 36_963;
 
     uint256 public constant TIMELOCK_DELAY = 2 days; //  PROPOSAL
     uint48 public constant VOTING_DELAY = 1 days; //     PROPOSAL
@@ -84,11 +84,16 @@ contract HanzoGenesis is Script {
     /// `signer` is the KMS-held IAM attestation key (zero: claims stay closed until the DAO sets it);
     /// `guardian` is the owner-provided veto-only multisig (zero: none; the quorum floor alone then guards
     /// the first-mover window). GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
-    function deploy(uint64 genesisStart, uint64 chainId, address signer, address guardian)
+    function deploy(
+        uint64 genesisStart,
+        uint64 chainId,
+        address signer,
+        address guardian
+    )
         public
         returns (Stack memory s)
     {
-        require(chainId == 36962 || chainId == 36963 || chainId == 36964, "hanzo chain");
+        require(chainId == 36_962 || chainId == 36_963 || chainId == 36_964, "hanzo chain");
         vm.chainId(chainId);
         vm.warp(genesisStart);
         vm.startPrank(DEPLOYER);
@@ -114,9 +119,8 @@ contract HanzoGenesis is Script {
             guardian == address(0) ? 0 : GUARDIAN_TERM
         ); //                                                                                         nonce 5
         s.params = new PoAIParams(address(s.timelock), genesisStart); //                              nonce 6
-        s.minter = new GovMinter(
-            address(s.si), address(s.wai), address(s.timelock), address(s.timelock), address(s.timelock)
-        ); //                                                                                         nonce 7
+        s.minter =
+            new GovMinter(address(s.si), address(s.wai), address(s.timelock), address(s.timelock), address(s.timelock)); //                                                                                         nonce 7
         {
             string memory j = vm.readFile("deployments/genesis-claim-roots.json");
             bytes32 root = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(chainId)), ".root"));
