@@ -54,6 +54,14 @@ bound is in the contract. `fund()` before the anchor reverts `FundFailed`; the p
 anchor read to pre-check. Verified against the real precompile at luxfi/evm v1.104.60 by the host lane
 (fund before the anchor reverts, after it credits exactly CAP, a second call reverts `AlreadyFunded`).
 
+## Stated residuals
+
+- `fund()` is balance-tolerant: the contract counts as funded once CAP is in its balance, however it got
+  there (its own call, a third party's `claimReplay`, or plain coin). Anyone who sends CAP in plain coin
+  makes `fund()` succeed without the precompile's one-shot credit being spent, so the anchor's bookkeeping
+  and the contract's real funding can diverge. It costs the sender the whole CAP and gains them nothing.
+  Coin above CAP is never paid: `paid` caps total payouts at CAP.
+
 ## No expiry, no sweep
 
 Replay claims never expire. The contract has no owner, no sweep and no root setter, so it cannot
