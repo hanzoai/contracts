@@ -374,6 +374,35 @@ contract GenesisClaimTest is Funding {
         assertEq(address(claim).balance, 0);
     }
 
+    // Each network's signer is valid on its own chain only: another chain's key cannot attest here.
+    function test_anotherNetworksSignerCannotAttest() public {
+        uint256 otherKey = 0xBEEF;
+        GenesisClaim c = new GenesisClaim(root, timelock, signer, CAP);
+        _fund(c);
+        uint256 dl = block.timestamp + 1 hours;
+        bytes32 digest = keccak256(
+            abi.encodePacked(
+                "\x19\x01",
+                c.domainSeparator(),
+                keccak256(abi.encode(c.CLAIM_TYPEHASH(), keys[0], alice, amounts[0], dl))
+            )
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(otherKey, digest);
+        vm.expectRevert(GenesisClaim.BadAttestation.selector);
+        c.claim(keys[0], amounts[0], _proof(0), alice, dl, abi.encodePacked(r, s, v));
+    }
+
+    // A valid attestation for one chain's contract is void on another chain's: domain (chain id) and leaf both bind.
+    function test_attestationDoesNotCrossChains() public {
+        uint256 dl = block.timestamp + 1 hours;
+        bytes memory att = _attestFor(claim, keys[0], alice, amounts[0], dl);
+        vm.chainId(36_962);
+        GenesisClaim other = new GenesisClaim(root, timelock, signer, CAP);
+        _fund(other);
+        vm.expectRevert(GenesisClaim.BadProof.selector); // the leaf binds the chain first
+        other.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
+    }
+
     function _attestFor(
         GenesisClaim c,
         bytes32 key,

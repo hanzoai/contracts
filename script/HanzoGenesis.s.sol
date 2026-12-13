@@ -57,6 +57,7 @@ contract HanzoGenesis is Script {
         string memory k = "addrs";
         vm.serializeAddress(k, "deployer", DEPLOYER);
         vm.serializeUint(k, "chainId", chainId);
+        vm.serializeAddress(k, "signer", signer);
         vm.serializeUint(k, "genesisStart", genesisStart);
         vm.serializeAddress(k, "Timelock", address(s.timelock));
         vm.serializeAddress(k, "WAI", address(s.wai));
@@ -103,7 +104,7 @@ contract HanzoGenesis is Script {
         address[] memory anyone = new address[](1);
         s.timelock = new Timelock(TIMELOCK_DELAY, none, anyone, DEPLOYER); //                         nonce 0
         s.wai = new WLUX("Wrapped AI", "WAI"); //                                                     nonce 1
-        s.si = new GovToken("SI", "SI", address(s.timelock)); //                                      nonce 2
+        s.si = new GovToken("SI", "SI", DEPLOYER); //                                      nonce 2
         s.xsi = new LiquidLUX(address(s.si), address(s.timelock), address(s.timelock), "xSI", "xSI"); // nonce 3
         s.vesi = new VeVotes(IERC20(address(s.si)), "veSI", "veSI"); //                               nonce 4 (locks SI, not xSI)
         s.governor = new Governor(
@@ -128,6 +129,12 @@ contract HanzoGenesis is Script {
             s.claim = new GenesisClaim(root, address(s.timelock), signer, cap); //   nonce 8
         }
 
+        // SI is issued against collateral through GovMinter, so the minter holds MINTER_ROLE from genesis;
+        // otherwise no SI exists, no veSI, no proposal, and the DAO could never act. The role admin is the Timelock.
+        s.si.grantRole(s.si.MINTER_ROLE(), address(s.minter));
+        s.si.grantRole(s.si.DEFAULT_ADMIN_ROLE(), address(s.timelock));
+        s.si.renounceRole(s.si.DEFAULT_ADMIN_ROLE(), DEPLOYER);
+
         // The Governor proposes; the Timelock executes; nobody keeps an admin key.
         s.timelock.grantRole(s.timelock.PROPOSER_ROLE(), address(s.governor));
         s.timelock.grantRole(s.timelock.CANCELLER_ROLE(), address(s.governor));
@@ -143,7 +150,6 @@ contract HanzoGenesis is Script {
             require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");
             require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), guardian), "guardian role");
         }
-        // The minter's right to mint SI is itself a DAO act (grant MINTER_ROLE via proposal);
-        // genesis does not pre-grant it, so SI starts with zero supply.
+        // Every supply is zero at genesis: SI exists only as a deposit of WAI into GovMinter.
     }
 }
