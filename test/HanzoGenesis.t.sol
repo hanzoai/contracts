@@ -21,7 +21,7 @@ contract HanzoGenesisTest is Test {
         deployer = g.DEPLOYER();
         clk = START;
         fresh = vm.snapshotState();
-        s = g.deploy(START, 36_963, address(0), _none());
+        s = g.deploy(START, 36_962, address(0), _none()); // testnet: mainnet refuses to generate without the Guardian keys
     }
 
     uint256 clk; // time lives in storage: via_ir would re-read a cached block.timestamp after a warp
@@ -38,6 +38,11 @@ contract HanzoGenesisTest is Test {
         for (uint256 i; i < 5; ++i) {
             k[i] = keccak256(abi.encodePacked("test-ml-dsa-key", i));
         }
+    }
+
+    /// Mainnet needs the Guardian keys (test fixtures here); the other networks may go without.
+    function _gk(uint64 chainId) internal pure returns (bytes32[5] memory) {
+        return chainId == 36_963 ? _keys() : _none();
     }
 
     function _all() internal view returns (address[8] memory a) {
@@ -156,7 +161,7 @@ contract HanzoGenesisTest is Test {
     // ---- deployment address determinism ---------------------------------------------------
 
     function test_addressesMatchCommittedJson() public view {
-        string memory j = vm.readFile("deployments/hanzo-genesis-addresses.json");
+        string memory j = vm.readFile("deployments/hanzo-genesis-addresses-36962.json");
         assertEq(vm.parseJsonUint(j, ".genesisStart"), START);
         assertEq(vm.parseJsonAddress(j, ".deployer"), deployer);
         assertEq(vm.parseJsonAddress(j, ".Timelock"), address(s.timelock));
@@ -179,7 +184,7 @@ contract HanzoGenesisTest is Test {
     function test_addressesIndependentOfGenesisStart() public {
         address[8] memory first = _all();
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36_963, address(0), _none());
+        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36_962, address(0), _none());
         address[8] memory second = [
             address(t.timelock),
             address(t.wai),
@@ -198,7 +203,7 @@ contract HanzoGenesisTest is Test {
 
     /// The committed state must be what this source builds, or genesis ships stale code.
     function test_committedStateMatchesBuild() public view {
-        string memory j = vm.readFile("deployments/hanzo-genesis-state.json");
+        string memory j = vm.readFile("deployments/hanzo-genesis-state-36962.json");
         address[8] memory a = _all();
         for (uint256 i; i < a.length; ++i) {
             string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
@@ -215,7 +220,7 @@ contract HanzoGenesisTest is Test {
         address iam = makeAddr("iam");
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam, _none());
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam, _gk(ids[c]));
             GenesisClaim gc = t.claim;
             assertEq(address(gc), vm.computeCreateAddress(deployer, 8), "nonce 8");
             assertEq(
@@ -238,21 +243,21 @@ contract HanzoGenesisTest is Test {
 
     function test_addressesAreTheSameOnEveryChain() public {
         address[8] memory first = _all();
-        uint64[2] memory ids = [uint64(36_962), 36_964];
+        uint64[2] memory ids = [uint64(36_963), 36_964];
         for (uint256 c; c < 2; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), _none());
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), _gk(ids[c]));
             assertEq(address(t.si), first[2]);
             assertEq(address(t.governor), first[5]);
         }
     }
 
-    function test_committedFragmentsMatchBuildOnEveryChain() public {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
+    function test_committedFragmentsMatchBuild() public {
+        uint64[2] memory ids = [uint64(36_962), 36_964];
+        for (uint256 c; c < 2; ++c) {
             vm.revertToState(fresh);
             HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), _none());
-            string memory sfx = ids[c] == 36_963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
+            string memory sfx = string.concat("-", vm.toString(uint256(ids[c])));
             string memory st = vm.readFile(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
             address[9] memory a = [
                 address(t.timelock),
@@ -277,11 +282,26 @@ contract HanzoGenesisTest is Test {
         }
     }
 
+    /// No mainnet fragment ships without the Guardian: the script refuses, and none is committed.
+    function test_mainnetFragmentNeedsTheGuardianKeys() public {
+        vm.revertToState(fresh);
+        vm.expectRevert();
+        g.deploy(START, 36_963, address(0), _none());
+        assertFalse(vm.exists("deployments/hanzo-genesis-state.json"), "no mainnet state without the keys");
+        assertFalse(vm.exists("deployments/hanzo-genesis-addresses.json"), "no mainnet addresses without the keys");
+    }
+
+    function test_interimFragmentsAreLabelled() public view {
+        string memory ad = vm.readFile("deployments/hanzo-genesis-addresses-36962.json");
+        assertEq(vm.parseJsonAddress(ad, ".Guardian"), address(0));
+        assertEq(vm.parseJsonString(ad, ".guardianStatus"), "none: interim, regenerate with the five key hashes");
+    }
+
     // ---- first-mover protection (standard v1.16.0: quorum floor, 3-of-5 ML-DSA Guardian) -----
 
     function test_quorumFloor() public view {
-        assertEq(s.governor.quorumFloor(), 25_000 ether);
-        assertEq(s.governor.quorum(block.timestamp - 1), 25_000 ether, "floor binds while veSI is thin");
+        assertEq(s.governor.quorumFloor(), 100_000 ether);
+        assertEq(s.governor.quorum(block.timestamp - 1), 100_000 ether, "floor binds while veSI is thin");
     }
 
     function test_noGuardianWithoutKeys() public view {
@@ -462,22 +482,22 @@ contract HanzoGenesisTest is Test {
         assertEq(s.claim.signer(), iam, "signer set through the Timelock");
     }
 
-    /// A stated fact, not a safeguard: the floor (25,000) is below the proposal threshold (100,000), so a
-    /// holder who can propose also carries quorum alone. Without a Guardian nothing else stands in the way.
-    function test_floorIsBelowTheProposalThreshold() public view {
-        assertLt(s.governor.quorumFloor(), s.governor.proposalThreshold());
+    /// The floor is at or above the proposal threshold, so clearing the threshold does not by itself carry
+    /// quorum; mainnet ships a Guardian besides.
+    function test_floorIsAtOrAboveTheProposalThreshold() public view {
+        assertGe(s.governor.quorumFloor(), s.governor.proposalThreshold());
     }
 
     // ---- HG1: the committed state carries the v1.15.x Governor --------------------------------
 
     /// Reads the Governor's code out of the committed state file, not out of the build.
     function test_committedGovernorHasTheQuorumFloor() public {
-        string memory st = vm.readFile("deployments/hanzo-genesis-state.json");
+        string memory st = vm.readFile("deployments/hanzo-genesis-state-36962.json");
         string memory key = string.concat('.["', vm.toLowercase(vm.toString(address(s.governor))), '"]');
         address probe = makeAddr("committed-governor");
         vm.etch(probe, vm.parseJsonBytes(st, string.concat(key, ".code")));
         Governor gv = Governor(payable(probe));
-        assertEq(gv.quorumFloor(), 25_000 ether, "floor in committed code");
+        assertEq(gv.quorumFloor(), 100_000 ether, "floor in committed code");
         assertEq(gv.guardian(), address(0));
         assertFalse(gv.guardianActive());
         assertEq(gv.MAX_GUARDIAN_TERM(), 365 days);
@@ -495,10 +515,10 @@ contract HanzoGenesisTest is Test {
     address constant SIGNER_36964 = 0xC1F3062694FBc2580E86315519262d5d577e6828;
 
     function test_committedSignersPerNetwork() public view {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        address[3] memory want = [SIGNER_36962, SIGNER_36963, SIGNER_36964];
-        for (uint256 c; c < 3; ++c) {
-            string memory sfx = ids[c] == 36_963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
+        uint64[2] memory ids = [uint64(36_962), 36_964];
+        address[2] memory want = [SIGNER_36962, SIGNER_36964];
+        for (uint256 c; c < 2; ++c) {
+            string memory sfx = string.concat("-", vm.toString(uint256(ids[c])));
             string memory ad = vm.readFile(string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
             assertEq(vm.parseJsonAddress(ad, ".signer"), want[c]);
         }

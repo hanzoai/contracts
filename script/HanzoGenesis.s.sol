@@ -25,6 +25,8 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 ///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,bytes32[5])' 1789776000 36963 <iamSigner|0> '[<h1>,<h2>,<h3>,<h4>,<h5>]'
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
 /// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
+/// 36963 refuses to generate without the five Guardian key hashes; 36962 and 36964 may go without, labelled
+/// `guardianStatus` in the addresses JSON.
 /// Needs a chain with Shanghai and Cancun active from genesis (durangoTimestamp and quasarTimestamp 0):
 /// the code uses PUSH0 and MCOPY.
 /// Every number below marked PROPOSAL is the owner's to confirm; nothing else is invented.
@@ -38,7 +40,7 @@ contract HanzoGenesis is Script {
     uint32 public constant VOTING_PERIOD = 7 days; //    PROPOSAL
     uint256 public constant PROPOSAL_THRESHOLD = 100_000 ether; // PROPOSAL (veSI votes)
     uint256 public constant QUORUM_PERCENT = 4; //       PROPOSAL
-    uint256 public constant QUORUM_FLOOR = 25_000 ether; //  owner decision: binds while veSI is thin
+    uint256 public constant QUORUM_FLOOR = 100_000 ether; // owner decision: at or above the proposal threshold
     uint256 public constant GUARDIAN_TERM = 365 days; // owner decision (the Guardian's own sunset is 365 days from its deployment)
 
     struct Stack {
@@ -70,6 +72,11 @@ contract HanzoGenesis is Script {
         vm.serializeAddress(k, "PoAIParams", address(s.params));
         vm.serializeAddress(k, "GenesisClaim", address(s.claim));
         vm.serializeAddress(k, "Guardian", address(s.guardian));
+        vm.serializeString(
+            k,
+            "guardianStatus",
+            address(s.guardian) == address(0) ? "none: interim, regenerate with the five key hashes" : "3-of-5 ML-DSA"
+        );
         vm.serializeBytes32(k, "claimsAnchorRoot", anchorRoot(s.claim));
         string memory out = vm.serializeAddress(k, "GovMinter", address(s.minter));
         string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
@@ -106,6 +113,9 @@ contract HanzoGenesis is Script {
         for (uint256 i; i < 5; ++i) {
             require((guardianKeyHashes[i] != bytes32(0)) == hasGuardian, "guardian keys: all or none");
         }
+        // No mainnet fragment ships without the Guardian (3-of-5 ML-DSA, pause and veto only).
+        require(hasGuardian || chainId != MAINNET, "mainnet requires the guardian keys");
+        require(PROPOSAL_THRESHOLD <= QUORUM_FLOOR, "floor below threshold");
         address guardian = hasGuardian ? vm.computeCreateAddress(DEPLOYER, 9) : address(0);
         vm.startPrank(DEPLOYER);
         vm.setNonce(DEPLOYER, 0);
