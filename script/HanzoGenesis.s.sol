@@ -7,6 +7,7 @@ import {IVotes} from "@openzeppelin/contracts/governance/utils/IVotes.sol";
 import {WLUX} from "@luxfi/tokens/WLUX.sol";
 import {GovToken} from "@luxfi/governance/GovToken.sol";
 import {GovMinter} from "@luxfi/governance/GovMinter.sol";
+import {Guardian} from "@luxfi/governance/Guardian.sol";
 import {VeVotes} from "@luxfi/governance/VeVotes.sol";
 import {Governor} from "@luxfi/governance/Governor.sol";
 import {Timelock} from "@luxfi/governance/Timelock.sol";
@@ -21,7 +22,7 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 /// Addresses come from (DEPLOYER, nonce), so they are the same on every machine for a given
 /// (`genesisStart`, `chainId`, `signer`). There is no premine: every supply is zero and no
 /// account holds native AI. Run:
-///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,address)' 1789776000 36963 <iamSigner|0> <guardian|0>
+///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,bytes32[5])' 1789776000 36963 <iamSigner|0> '[<h1>,<h2>,<h3>,<h4>,<h5>]'
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
 /// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
 /// Needs a chain with Shanghai and Cancun active from genesis (durangoTimestamp and quasarTimestamp 0):
@@ -37,8 +38,8 @@ contract HanzoGenesis is Script {
     uint32 public constant VOTING_PERIOD = 7 days; //    PROPOSAL
     uint256 public constant PROPOSAL_THRESHOLD = 100_000 ether; // PROPOSAL (veSI votes)
     uint256 public constant QUORUM_PERCENT = 4; //       PROPOSAL
-    uint256 public constant QUORUM_FLOOR = 1_000_000 ether; // standard lane's genesis parameter: binds while veSI is thin
-    uint256 public constant GUARDIAN_TERM = 90 days; //  PROPOSAL (veto only, at most 180 days, used only if a guardian is given)
+    uint256 public constant QUORUM_FLOOR = 25_000 ether; //  owner decision: binds while veSI is thin
+    uint256 public constant GUARDIAN_TERM = 365 days; // owner decision (the Guardian's own sunset is 365 days from its deployment)
 
     struct Stack {
         Timelock timelock;
@@ -50,10 +51,11 @@ contract HanzoGenesis is Script {
         PoAIParams params;
         GovMinter minter;
         GenesisClaim claim;
+        Guardian guardian; // zero unless five ML-DSA key hashes were given
     }
 
-    function run(uint64 genesisStart, uint64 chainId, address signer, address guardian) external {
-        Stack memory s = deploy(genesisStart, chainId, signer, guardian);
+    function run(uint64 genesisStart, uint64 chainId, address signer, bytes32[5] calldata guardianKeyHashes) external {
+        Stack memory s = deploy(genesisStart, chainId, signer, guardianKeyHashes);
         string memory k = "addrs";
         vm.serializeAddress(k, "deployer", DEPLOYER);
         vm.serializeUint(k, "chainId", chainId);
@@ -67,6 +69,7 @@ contract HanzoGenesis is Script {
         vm.serializeAddress(k, "Governor", address(s.governor));
         vm.serializeAddress(k, "PoAIParams", address(s.params));
         vm.serializeAddress(k, "GenesisClaim", address(s.claim));
+        vm.serializeAddress(k, "Guardian", address(s.guardian));
         vm.serializeBytes32(k, "claimsAnchorRoot", anchorRoot(s.claim));
         string memory out = vm.serializeAddress(k, "GovMinter", address(s.minter));
         string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
@@ -89,7 +92,7 @@ contract HanzoGenesis is Script {
         uint64 genesisStart,
         uint64 chainId,
         address signer,
-        address guardian
+        bytes32[5] memory guardianKeyHashes
     )
         public
         returns (Stack memory s)
@@ -97,6 +100,13 @@ contract HanzoGenesis is Script {
         require(chainId == 36_962 || chainId == 36_963 || chainId == 36_964, "hanzo chain");
         vm.chainId(chainId);
         vm.warp(genesisStart);
+        // The five ML-DSA-65 key hashes are all given or all zero. The Guardian is the last deployment (nonce 9),
+        // so its address is known up front and every other address is the same with or without it.
+        bool hasGuardian = guardianKeyHashes[0] != bytes32(0);
+        for (uint256 i; i < 5; ++i) {
+            require((guardianKeyHashes[i] != bytes32(0)) == hasGuardian, "guardian keys: all or none");
+        }
+        address guardian = hasGuardian ? vm.computeCreateAddress(DEPLOYER, 9) : address(0);
         vm.startPrank(DEPLOYER);
         vm.setNonce(DEPLOYER, 0);
 
@@ -117,11 +127,11 @@ contract HanzoGenesis is Script {
             QUORUM_PERCENT,
             QUORUM_FLOOR,
             guardian,
-            guardian == address(0) ? 0 : GUARDIAN_TERM
+            hasGuardian ? GUARDIAN_TERM : 0
         ); //                                                                                         nonce 5
         s.params = new PoAIParams(address(s.timelock), genesisStart); //                              nonce 6
-        s.minter =
-            new GovMinter(address(s.si), address(s.wai), address(s.timelock), address(s.timelock), address(s.timelock)); //                                                                                         nonce 7
+        // admin and dao are the deployer only while the emission types are switched off below
+        s.minter = new GovMinter(address(s.si), address(s.wai), address(s.timelock), DEPLOYER, DEPLOYER, guardian); // nonce 7
         {
             string memory j = vm.readFile("deployments/genesis-claim-roots.json");
             bytes32 root = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(chainId)), ".root"));
@@ -129,11 +139,39 @@ contract HanzoGenesis is Script {
             s.claim = new GenesisClaim(root, address(s.timelock), signer, cap); //   nonce 8
         }
 
+        if (hasGuardian) {
+            s.guardian = new Guardian(guardianKeyHashes); //                                            nonce 9
+            require(address(s.guardian) == guardian, "guardian address");
+        }
+
         // SI is issued against collateral through GovMinter, so the minter holds MINTER_ROLE from genesis;
         // otherwise no SI exists, no veSI, no proposal, and the DAO could never act. The role admin is the Timelock.
         s.si.grantRole(s.si.MINTER_ROLE(), address(s.minter));
         s.si.grantRole(s.si.DEFAULT_ADMIN_ROLE(), address(s.timelock));
         s.si.renounceRole(s.si.DEFAULT_ADMIN_ROLE(), DEPLOYER);
+
+        // SI must stay 1:1 against collateral: every unbacked emission path is off from genesis and no account
+        // holds EMITTER_ROLE (only the DAO can add one, and enable a type, by proposal).
+        bytes32[9] memory types = [
+            s.minter.EMISSION_VALIDATOR(),
+            s.minter.EMISSION_BRIDGE(),
+            s.minter.EMISSION_LP(),
+            s.minter.EMISSION_STAKING(),
+            s.minter.EMISSION_LENDING(),
+            s.minter.EMISSION_REFERRAL(),
+            s.minter.EMISSION_GRANT(),
+            s.minter.EMISSION_TREASURY(),
+            s.minter.EMISSION_AIRDROP()
+        ];
+        for (uint256 i; i < types.length; ++i) {
+            s.minter.setEmissionEnabled(types[i], false);
+        }
+        s.minter.setFeeEmissionRate(0);
+        s.minter.grantRole(s.minter.GOVERNOR_ROLE(), address(s.timelock));
+        s.minter.grantRole(s.minter.DEFAULT_ADMIN_ROLE(), address(s.timelock));
+        s.minter.renounceRole(s.minter.EMITTER_ROLE(), DEPLOYER);
+        s.minter.renounceRole(s.minter.GOVERNOR_ROLE(), DEPLOYER);
+        s.minter.renounceRole(s.minter.DEFAULT_ADMIN_ROLE(), DEPLOYER);
 
         // The Governor proposes; the Timelock executes; nobody keeps an admin key.
         s.timelock.grantRole(s.timelock.PROPOSER_ROLE(), address(s.governor));
@@ -146,7 +184,7 @@ contract HanzoGenesis is Script {
         vm.stopPrank();
         require(s.governor.quorumFloor() > 0, "quorum floor");
         require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), DEPLOYER), "standing canceller");
-        if (guardian != address(0)) {
+        if (hasGuardian) {
             require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");
             require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), guardian), "guardian role");
         }
