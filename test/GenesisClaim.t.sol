@@ -563,7 +563,7 @@ contract GenesisClaimTest is Funding {
         _claim(i, to);
     }
 
-    function test_largeLeafWaitsSevenDaysThenPays() public {
+    function test_largeLeafWaitsFourteenDaysThenPays() public {
         _limited();
         uint256 t0 = block.timestamp;
         _claim(0, alice); // 100 > 50: pending
@@ -574,7 +574,7 @@ contract GenesisClaimTest is Funding {
         vm.prank(alice);
         vm.expectRevert(GenesisClaim.NotReady.selector);
         claim.executePending(keys[0]);
-        vm.warp(t0 + 7 days);
+        vm.warp(t0 + 14 days);
         vm.prank(mallory);
         vm.expectRevert(GenesisClaim.NotRecipient.selector);
         claim.executePending(keys[0]);
@@ -601,7 +601,7 @@ contract GenesisClaimTest is Funding {
         _claim(0, alice);
         vm.expectRevert(GenesisClaim.AlreadyClaimed.selector);
         this.claimExt(0, alice);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(block.timestamp + 14 days);
         vm.prank(alice);
         claim.executePending(keys[0]);
         vm.expectRevert(GenesisClaim.AlreadyClaimed.selector);
@@ -613,12 +613,12 @@ contract GenesisClaimTest is Funding {
         _limited();
         uint256 t0 = block.timestamp;
         _claim(0, alice);
-        vm.warp(t0 + 7 days);
+        vm.warp(t0 + 14 days);
         claim.guardianPause(new IGuardian.Sig[](0));
         vm.prank(alice);
         vm.expectRevert(GenesisClaim.Paused.selector);
         claim.executePending(keys[0]);
-        vm.warp(t0 + 14 days);
+        vm.warp(t0 + 21 days);
         vm.prank(alice);
         claim.executePending(keys[0]);
         assertEq(alice.balance, 100 ether);
@@ -633,7 +633,7 @@ contract GenesisClaimTest is Funding {
         claim.cancelPending(keys[0]);
         assertEq(claim.reserved(), 0);
         assertFalse(claim.claimed(keys[0]));
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(block.timestamp + 14 days);
         vm.prank(alice);
         vm.expectRevert(GenesisClaim.NotPending.selector);
         claim.executePending(keys[0]);
@@ -705,5 +705,78 @@ contract GenesisClaimTest is Funding {
         GenesisClaim c = new GenesisClaim(root, timelock, signer, CAP, address(0), LIMIT);
         vm.expectRevert(GenesisClaim.NoGuardian.selector);
         c.guardianPause(new IGuardian.Sig[](0));
+    }
+
+    function test_rotationInvalidatesPendingAndFreesCap() public {
+        _limited();
+        _claim(0, mallory); // 100 reserved
+        assertEq(claim.reserved(), 100 ether);
+        address next = makeAddr("next-signer");
+        vm.prank(timelock);
+        claim.setSigner(next);
+        assertEq(claim.reserved(), 0);
+        assertEq(claim.signerEpoch(), 1);
+        vm.warp(block.timestamp + 14 days);
+        vm.prank(mallory);
+        claim.executePending(keys[0]); // stale: frees the key, pays nothing
+        assertEq(mallory.balance, 0);
+        (,,, uint256 amt) = claim.pending(keys[0]);
+        assertEq(amt, 0);
+        assertFalse(claim.claimed(keys[0]));
+    }
+
+    function test_honestRefileAfterRotation() public {
+        _limited();
+        _claim(0, mallory);
+        uint256 k2 = 0xB0B;
+        vm.prank(timelock);
+        claim.setSigner(vm.addr(k2));
+        uint256 dl = block.timestamp + 1 hours;
+        // re-file directly, without a separate release call: the stale claim is freed in place
+        claim.claim(keys[0], amounts[0], _proof(0), alice, dl, _attest(k2, keys[0], alice, amounts[0], dl));
+        (address r,, uint64 ep, uint256 amt) = claim.pending(keys[0]);
+        assertEq(r, alice);
+        assertEq(ep, 1);
+        assertEq(amt, 100 ether);
+        vm.warp(block.timestamp + 14 days);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    /// Stolen signer key: every large leaf is filed pending at t0. The DAO rotates the signer through the
+    /// Governor: voting delay 1d + voting period 7d + timelock 2d = 10 days, inside the 14-day pending delay.
+    function test_stolenKeyDrainDiesToTheVoteTiming() public {
+        _limited();
+        uint256 t0 = block.timestamp;
+        _claim(0, mallory);
+        vm.warp(t0 + 1 days + 7 days + 2 days);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.prank(timelock);
+        claim.setSigner(makeAddr("next-signer"));
+        vm.warp(t0 + 14 days);
+        vm.prank(mallory);
+        claim.executePending(keys[0]);
+        assertEq(mallory.balance, 0);
+        assertEq(claim.reserved(), 0);
+    }
+
+    function test_pendingDelayFloorAndTimelockOnly() public {
+        _limited();
+        vm.expectRevert(GenesisClaim.NotTimelock.selector);
+        claim.setPendingDelay(30 days);
+        vm.startPrank(timelock);
+        vm.expectRevert(GenesisClaim.DelayBelowFloor.selector);
+        claim.setPendingDelay(7 days - 1);
+        claim.setPendingDelay(7 days);
+        vm.stopPrank();
+        uint256 t0 = block.timestamp;
+        _claim(0, alice);
+        vm.warp(t0 + 7 days);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
     }
 }

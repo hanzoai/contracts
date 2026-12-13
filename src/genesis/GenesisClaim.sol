@@ -48,21 +48,29 @@ contract GenesisClaim is EIP712 {
     /// @notice After a pause lapses, the guardian waits this long before it may pause again.
     uint256 public constant GUARDIAN_PAUSE_COOLDOWN = 7 days;
 
-    /// @notice Delay before a claim larger than the day's remaining limit may be executed.
-    uint256 public constant PENDING_DELAY = 7 days;
+    /// @notice Floor of the pending delay.
+    uint256 public constant MIN_PENDING_DELAY = 7 days;
+    /// @notice Delay before a claim larger than the day's remaining limit may be executed. Default 14 days:
+    /// a signer rotation by the DAO takes voting delay 1d + voting period 7d + timelock 2d = 10 days, so the
+    /// rotation lands 4 days before the first pending claim of a stolen-key drain is executable. Timelock-settable,
+    /// never below `MIN_PENDING_DELAY`; a change applies to claims filed after it.
+    uint256 public pendingDelay = 14 days;
+    /// @notice Incremented by every signer rotation. A pending claim only executes under the epoch it was filed in.
+    uint64 public signerEpoch;
 
     struct Pending {
         address recipient;
         uint64 readyAt;
+        uint64 epoch;
         uint256 amount;
     }
 
-    /// @notice Claims waiting out `PENDING_DELAY`, by key. Their amount is reserved against CAP.
+    /// @notice Claims waiting out `pendingDelay`, by key. Their amount is reserved against CAP.
     mapping(bytes32 key => Pending) public pending;
     uint256 public reserved;
 
     /// @notice Most wei that may be paid out directly in one UTC day. Timelock-settable. A leaf above the
-    /// day's remainder is not refused: it waits `PENDING_DELAY`, then its recipient executes it.
+    /// day's remainder is not refused: it waits `pendingDelay`, then its recipient executes it.
     uint256 public dailyLimit;
     uint256 public day;
     uint256 public paidToday;
@@ -86,6 +94,8 @@ contract GenesisClaim is EIP712 {
     event Unpaused();
     event ClaimPending(bytes32 indexed key, address indexed recipient, uint256 amount, uint256 readyAt);
     event ClaimCancelled(bytes32 indexed key);
+    event ClaimStale(bytes32 indexed key);
+    event PendingDelaySet(uint256 delay);
 
     error ZeroAddress();
     error NotTimelock();
@@ -101,6 +111,7 @@ contract GenesisClaim is EIP712 {
     error NotPending();
     error NotReady();
     error NotRecipient();
+    error DelayBelowFloor();
     error Paused();
     error NoGuardian();
     error PauseCooldown();
@@ -161,6 +172,7 @@ contract GenesisClaim is EIP712 {
     {
         if (!funded) revert NotFunded();
         if (block.timestamp < pausedUntil) revert Paused();
+        _expireStale(key);
         if (claimed[key]) revert AlreadyClaimed();
         if (block.timestamp > deadline) revert AttestationExpired();
         if (!MerkleProof.verifyCalldata(proof, ROOT, leaf(key, amount))) revert BadProof();
@@ -179,8 +191,8 @@ contract GenesisClaim is EIP712 {
             // too large for today: wait, counting nothing against the limit
             claimed[key] = true;
             reserved += amount;
-            uint256 readyAt = block.timestamp + PENDING_DELAY;
-            pending[key] = Pending(recipient, uint64(readyAt), amount);
+            uint256 readyAt = block.timestamp + pendingDelay;
+            pending[key] = Pending(recipient, uint64(readyAt), signerEpoch, amount);
             emit ClaimPending(key, recipient, amount, readyAt);
             return;
         }
@@ -208,7 +220,29 @@ contract GenesisClaim is EIP712 {
         if (msg.sender != TIMELOCK) revert NotTimelock();
         if (signer_ == address(0)) revert ZeroAddress();
         signer = signer_;
+        // every pending claim was attested by the old key: none may execute, and none holds CAP any more
+        ++signerEpoch;
+        reserved = 0;
         emit SignerSet(signer_);
+    }
+
+    /// @notice Set the pending delay, at least `MIN_PENDING_DELAY`. DAO only.
+    function setPendingDelay(uint256 delay) external {
+        if (msg.sender != TIMELOCK) revert NotTimelock();
+        if (delay < MIN_PENDING_DELAY) revert DelayBelowFloor();
+        pendingDelay = delay;
+        emit PendingDelaySet(delay);
+    }
+
+    /// @dev Free the key of a pending claim filed under an older signer epoch. Its reserve was released by the
+    /// rotation itself, so the holder may re-file with a fresh attestation.
+    function _expireStale(bytes32 key) internal {
+        Pending storage p = pending[key];
+        if (p.amount != 0 && p.epoch != signerEpoch) {
+            delete pending[key];
+            claimed[key] = false;
+            emit ClaimStale(key);
+        }
     }
 
     /// @notice Pay a pending claim once its delay has passed. Only its recipient may execute, and not while paused.
@@ -216,6 +250,10 @@ contract GenesisClaim is EIP712 {
     function executePending(bytes32 key) external {
         Pending memory p = pending[key];
         if (p.amount == 0) revert NotPending();
+        if (p.epoch != signerEpoch) {
+            _expireStale(key);
+            return;
+        }
         if (msg.sender != p.recipient) revert NotRecipient();
         if (block.timestamp < pausedUntil) revert Paused();
         if (block.timestamp < p.readyAt) revert NotReady();
@@ -232,8 +270,8 @@ contract GenesisClaim is EIP712 {
         if (msg.sender != TIMELOCK) revert NotTimelock();
         Pending memory p = pending[key];
         if (p.amount == 0) revert NotPending();
+        if (p.epoch == signerEpoch) reserved -= p.amount;
         delete pending[key];
-        reserved -= p.amount;
         claimed[key] = false;
         emit ClaimCancelled(key);
     }
