@@ -783,6 +783,36 @@ contract HanzoGenesisTest is Test {
 
     // ---- HG1: the committed state carries the v1.15.x Governor --------------------------------
 
+    function _slot(string memory st, string memory key, bytes32 slot) internal view returns (bytes32) {
+        string memory k = string.concat(key, '.storage.["', vm.toString(slot), '"]');
+        require(vm.keyExistsJson(st, k), "slot absent");
+        return vm.parseJsonBytes32(st, k);
+    }
+
+    function _assertCheckpoint(
+        string memory st,
+        string memory key,
+        uint256 slot,
+        uint256 clockKey,
+        uint256 value
+    )
+        internal
+        view
+    {
+        assertEq(_slot(st, key, bytes32(slot)), bytes32(uint256(1)), "one checkpoint");
+        bytes32 entry = _slot(st, key, bytes32(uint256(keccak256(abi.encode(slot))) + 0));
+        assertEq(uint256(entry) & ((1 << 48) - 1), clockKey, "clock key");
+        assertEq(uint256(entry) >> 48, value, "checkpoint value");
+        assertEq(
+            vm.keyExistsJson(
+                st,
+                string.concat(key, '.storage.["', vm.toString(bytes32(uint256(keccak256(abi.encode(slot))) + 1)), '"]')
+            ),
+            false,
+            "no second checkpoint"
+        );
+    }
+
     /// Reads the Governor's code out of the committed state file, not out of the build.
     function test_committedGovernorHasTheQuorumFloor() public {
         string memory st = vm.readFile("deployments/hanzo-genesis-state-36962.json");
@@ -790,17 +820,11 @@ contract HanzoGenesisTest is Test {
         address probe = makeAddr("committed-governor");
         vm.etch(probe, vm.parseJsonBytes(st, string.concat(key, ".code")));
         Governor gv = Governor(payable(probe));
-        // the cap and the share are storage: read them from the committed state
-        string[] memory slots = vm.parseJsonKeys(st, string.concat(key, ".storage"));
-        bool cap;
-        bool share;
-        for (uint256 i; i < slots.length; ++i) {
-            bytes32 v = vm.parseJsonBytes32(st, string.concat(key, '.storage.["', slots[i], '"]'));
-            if (v == bytes32(uint256(100_000 ether))) cap = true;
-            if (v == bytes32(uint256(2000))) share = true;
-        }
-        assertTrue(cap, "committed quorumFloorCap = 100,000 veSI");
-        assertTrue(share, "committed floorShareBps = 2000");
+        // _capHistory = slot 0xd, _shareHistory = slot 0xe, one Trace208 each: the slot is the checkpoint count,
+        // checkpoint 0 sits at keccak256(slot) packed as (value << 48) | clockKey
+        uint256 ts = _ts(36_962);
+        _assertCheckpoint(st, key, 0xd, ts, 100_000 ether);
+        _assertCheckpoint(st, key, 0xe, ts, 2000);
         assertEq(gv.guardian(), vm.computeCreateAddress(deployer, 9), "the Guardian, nonce 9");
         assertEq(gv.MAX_GUARDIAN_TERM(), 365 days);
     }
