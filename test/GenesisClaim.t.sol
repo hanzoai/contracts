@@ -867,6 +867,67 @@ contract GenesisClaimTest is Funding {
         assertEq(mallory.balance, 100 ether);
     }
 
+    /// L1: at the 7-day floor a claim filed when the pause expires would have tied the guardian's earliest re-pause.
+    /// Every claim filed before `nextPauseAt` now matures a margin after it.
+    function test_floorDelayPostPauseClaimMaturesAfterTheRepause() public {
+        _limited();
+        vm.prank(timelock);
+        claim.setPendingDelay(7 days);
+        f0 = block.timestamp;
+        claim.guardianPause(new IGuardian.Sig[](0)); // P = f0, pausedUntil = P + 7d, nextPauseAt = P + 14d
+        vm.warp(f0 + 7 days);
+        _claim(0, mallory); // filed at pausedUntil: readyAt = P + 14d == nextPauseAt
+        uint256 again = claim.nextPauseAt();
+        assertEq(again, f0 + 14 days);
+        vm.warp(again);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector); // no tie with the re-pause
+        claim.executePending(keys[0]);
+        claim.guardianPause(new IGuardian.Sig[](0)); // the guardian lands first
+        vm.warp(again + 1 hours);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.Paused.selector);
+        claim.executePending(keys[0]);
+    }
+
+    /// Filed thirty seconds before the guardian's earliest re-pause: still a full margin after it.
+    function test_floorDelayFiledJustBeforeNextPauseKeepsTheWindow() public {
+        _limited();
+        vm.prank(timelock);
+        claim.setPendingDelay(7 days);
+        f0 = block.timestamp;
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.warp(f0 + 14 days - 30);
+        _claim(0, alice); // readyAt = nextPauseAt + 7d - 30s: later than nextPauseAt + margin anyway
+        vm.warp(claim.nextPauseAt() + 1 hours);
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotReady.selector); // readyAt is still ahead
+        claim.executePending(keys[0]);
+        vm.warp(f0 + 14 days - 30 + 7 days); // readyAt: still a margin short, it was filed before nextPauseAt
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.warp(f0 + 14 days - 30 + 7 days + 1 hours);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    /// Filed at or after the earliest re-pause time, the guardian can pause at once: the plain delay applies.
+    function test_filedAfterNextPauseUsesThePlainDelay() public {
+        _limited();
+        vm.prank(timelock);
+        claim.setPendingDelay(7 days);
+        f0 = block.timestamp;
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.warp(f0 + 14 days + 30);
+        _claim(0, alice);
+        vm.warp(f0 + 14 days + 30 + 7 days);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
+    }
+
     function test_noRepausePaysAfterTheMargin() public {
         _limited();
         f0 = block.timestamp;

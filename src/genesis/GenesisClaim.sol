@@ -273,10 +273,11 @@ contract GenesisClaim is EIP712 {
         if (msg.sender != p.recipient) revert NotRecipient();
         if (block.timestamp < pausedUntil) revert Paused();
         if (block.timestamp < p.readyAt) revert NotReady();
-        // Filed before the latest pause (the same second included: nothing is filed while paused): the clock
-        // restarts at the pause, and the claim matures strictly after the guardian's next allowed pause.
-        if (p.filedAt <= pauseStart) {
-            uint256 restart = pauseStart + (p.readyAt - p.filedAt);
+        // A claim filed before the guardian's next allowed pause (nextPauseAt) matures strictly after it, so the
+        // guardian always has a window to extend first. Filed before or in the second of the latest pause (nothing
+        // is filed while paused): the clock also restarts at the pause.
+        if (p.filedAt < nextPauseAt) {
+            uint256 restart = p.filedAt <= pauseStart ? pauseStart + (p.readyAt - p.filedAt) : p.readyAt;
             if (nextPauseAt > restart) restart = nextPauseAt;
             if (block.timestamp < restart + MATURITY_MARGIN) revert NotReady();
         }

@@ -531,6 +531,38 @@ contract HanzoGenesisTest is Test {
         }
     }
 
+    // The claims roots and the ledger they come from are pinned here, not read back from the fragment.
+    // Recompute: script/claims_tree.py <claims.csv> > deployments/genesis-claim-roots.json (cast keccak).
+    bytes32 constant LEDGER_SHA256 = 0x9c6e5bef63e5400ac6b1ebc9696bcae6f92232755d699fb3aa88a79283c44aab;
+    bytes32 constant ROOT_36962 = 0x9f9b6937135d7d59221af22af86c767ad234ae04fce7f2622358ce29b5565439;
+    bytes32 constant ROOT_36963 = 0x35d5c5f3d080efb47c51ac579d79ea54f453af37058fe5937155516086c2960e;
+    bytes32 constant ROOT_36964 = 0xca240f991a4ac5f7bab7be821faa4efd1b031327586419d5d50e27f374088349;
+
+    function test_claimsRootsAndLedgerArePinned() public {
+        string memory j = vm.readFile("deployments/genesis-claim-roots.json");
+        assertEq(vm.parseJsonBytes32(j, ".claims_csv_sha256"), LEDGER_SHA256, "ledger sha256");
+        assertEq(vm.parseJsonUint(j, ".leaves"), 1254);
+        assertEq(vm.parseJsonUint(j, ".total_wei"), 64_353_800_000_000_000_000_000);
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
+        bytes32[3] memory want = [ROOT_36962, ROOT_36963, ROOT_36964];
+        for (uint256 c; c < 3; ++c) {
+            assertEq(
+                vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(ids[c])), ".root")),
+                want[c],
+                "roots file"
+            );
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = _committed(ids[c]);
+            assertEq(t.claim.ROOT(), want[c], "rebuilt ROOT immutable");
+            assertEq(t.claim.CAP(), 64_353_800_000_000_000_000_000);
+            // and the committed GenesisClaim code carries exactly that root
+            string memory st = vm.readFile(_file("state", ids[c]));
+            bytes memory code =
+                vm.parseJsonBytes(st, string.concat('.["', vm.toLowercase(vm.toString(address(t.claim))), '"].code'));
+            assertTrue(_has(code, abi.encodePacked(want[c])), "committed code carries the pinned root");
+        }
+    }
+
     function test_committedFragmentsCarryTheGuardian() public view {
         uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
