@@ -20,9 +20,9 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 ///   Governor -> Timelock -> PoAIParams, the SI emission controller (GovMinter) and GenesisClaim.
 /// Every contract is generic and lives in luxfi/standard; this file only names and wires them.
 /// Addresses come from (DEPLOYER, nonce), so they are the same on every machine for a given
-/// (`genesisStart`, `chainId`, `signer`). There is no premine: every supply is zero and no
+/// (`genesisStart`, `genesisTimestamp`, `chainId`, `signer`). There is no premine: every supply is zero and no
 /// account holds native AI. Run:
-///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,bytes32[5])' 1789776000 36963 <iamSigner|0> '[<h1>,<h2>,<h3>,<h4>,<h5>]'
+///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,uint64,address,bytes32[5])' 1789776000 <genesisTimestamp> 36963 <iamSigner|0> '[<h1>,<h2>,<h3>,<h4>,<h5>]'
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
 /// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
 /// 36963 refuses to generate without the five Guardian key hashes; 36962 and 36964 may go without, labelled
@@ -41,6 +41,9 @@ contract HanzoGenesis is Script {
     uint256 public constant PROPOSAL_THRESHOLD = 100_000 ether; // PROPOSAL (veSI votes)
     uint256 public constant QUORUM_PERCENT = 4; //       PROPOSAL
     uint256 public constant QUORUM_FLOOR = 100_000 ether; // owner decision: at or above the proposal threshold
+    /// @notice Stand-in for the block-0 timestamp in rehearsal fragments (2027-01-15T08:00:00Z, deliberately not the
+    /// era-0 start). The final mainnet fragment is built at launch with the real timestamp; mainnet refuses this one.
+    uint64 public constant REHEARSAL_TIMESTAMP = 1_800_000_000;
     uint256 public constant GUARDIAN_TERM = 365 days; // owner decision (the Guardian's own sunset is 365 days from its deployment)
 
     struct Stack {
@@ -56,13 +59,55 @@ contract HanzoGenesis is Script {
         Guardian guardian; // zero unless five ML-DSA key hashes were given
     }
 
-    function run(uint64 genesisStart, uint64 chainId, address signer, bytes32[5] calldata guardianKeyHashes) external {
-        Stack memory s = deploy(genesisStart, chainId, signer, guardianKeyHashes);
+    /// @param genesisStart era-0 start of the PoAI emission schedule.
+    /// @param genesisTimestamp timestamp of block 0. The Guardian sunset and the Governor's guardian term run
+    /// 365 days from it; it is a launch decision, never a constant, and zero is refused.
+    function run(
+        uint64 genesisStart,
+        uint64 genesisTimestamp,
+        uint64 chainId,
+        address signer,
+        bytes32[5] calldata guardianKeyHashes
+    )
+        external
+    {
+        Stack memory s = deploy(genesisStart, genesisTimestamp, chainId, signer, guardianKeyHashes);
+        string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
+        _emit(s, genesisStart, genesisTimestamp, chainId, signer, "deployments/", sfx);
+    }
+
+    /// @notice A mainnet rehearsal fragment: the placeholder timestamp, written under `deployments/rehearsal/` so it
+    /// can never be mistaken for, or overwrite, the launch fragment.
+    function rehearseMainnet(uint64 genesisStart, address signer, bytes32[5] calldata guardianKeyHashes) external {
+        Stack memory s = rehearsal(genesisStart, MAINNET, signer, guardianKeyHashes);
+        vm.createDir("deployments/rehearsal", true);
+        _emit(s, genesisStart, REHEARSAL_TIMESTAMP, MAINNET, signer, "deployments/rehearsal/", "-36963");
+    }
+
+    function _emit(
+        Stack memory s,
+        uint64 genesisStart,
+        uint64 genesisTimestamp,
+        uint64 chainId,
+        address signer,
+        string memory dir,
+        string memory sfx
+    )
+        internal
+    {
+        bool rehearsal = genesisTimestamp == REHEARSAL_TIMESTAMP;
+        if (rehearsal) console2.log("REHEARSAL: placeholder genesis timestamp, not for launch", genesisTimestamp);
         string memory k = "addrs";
         vm.serializeAddress(k, "deployer", DEPLOYER);
         vm.serializeUint(k, "chainId", chainId);
         vm.serializeAddress(k, "signer", signer);
         vm.serializeUint(k, "genesisStart", genesisStart);
+        vm.serializeUint(k, "genesisTimestamp", genesisTimestamp);
+        vm.serializeString(
+            k,
+            "genesisTimestampStatus",
+            rehearsal ? "REHEARSAL placeholder: regenerate at launch with the block-0 timestamp" : "block 0"
+        );
         vm.serializeAddress(k, "Timelock", address(s.timelock));
         vm.serializeAddress(k, "WAI", address(s.wai));
         vm.serializeAddress(k, "SI", address(s.si));
@@ -79,10 +124,9 @@ contract HanzoGenesis is Script {
         );
         vm.serializeBytes32(k, "claimsAnchorRoot", anchorRoot(s.claim));
         string memory out = vm.serializeAddress(k, "GovMinter", address(s.minter));
-        string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
-        vm.writeJson(out, string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
-        vm.writeJson(chainConfig(chainId), string.concat("deployments/hanzo-chain-config", sfx, ".json"));
-        vm.dumpState(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
+        vm.writeJson(out, string.concat(dir, "hanzo-genesis-addresses", sfx, ".json"));
+        vm.writeJson(chainConfig(chainId), string.concat(dir, "hanzo-chain-config", sfx, ".json"));
+        vm.dumpState(string.concat(dir, "hanzo-genesis-state", sfx, ".json"));
         console2.log("Timelock", address(s.timelock));
         console2.log("SI", address(s.si));
     }
@@ -119,21 +163,60 @@ contract HanzoGenesis is Script {
     /// the first-mover window). GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
     function deploy(
         uint64 genesisStart,
+        uint64 genesisTimestamp,
         uint64 chainId,
         address signer,
         bytes32[5] memory guardianKeyHashes
     )
         public
+        returns (Stack memory)
+    {
+        require(
+            chainId != MAINNET || genesisTimestamp != REHEARSAL_TIMESTAMP, "mainnet refuses the rehearsal timestamp"
+        );
+        return _build(genesisStart, genesisTimestamp, chainId, signer, guardianKeyHashes);
+    }
+
+    /// @notice The rehearsal stack of a network: the placeholder timestamp, any chain (mainnet included). Read by
+    /// tests of the committed rehearsal fragments; `run` and `deploy` never accept the placeholder on mainnet.
+    function rehearsal(
+        uint64 genesisStart,
+        uint64 chainId,
+        address signer,
+        bytes32[5] memory guardianKeyHashes
+    )
+        public
+        returns (Stack memory)
+    {
+        return _build(genesisStart, REHEARSAL_TIMESTAMP, chainId, signer, guardianKeyHashes);
+    }
+
+    function _build(
+        uint64 genesisStart,
+        uint64 genesisTimestamp,
+        uint64 chainId,
+        address signer,
+        bytes32[5] memory guardianKeyHashes
+    )
+        internal
         returns (Stack memory s)
     {
         require(chainId == 36_962 || chainId == 36_963 || chainId == 36_964, "hanzo chain");
         vm.chainId(chainId);
-        vm.warp(genesisStart);
+        require(genesisTimestamp != 0, "genesis timestamp");
+        vm.warp(genesisTimestamp);
         // The five ML-DSA-65 key hashes are all given or all zero. The Guardian is the last deployment (nonce 9),
         // so its address is known up front and every other address is the same with or without it.
         bool hasGuardian = guardianKeyHashes[0] != bytes32(0);
         for (uint256 i; i < 5; ++i) {
             require((guardianKeyHashes[i] != bytes32(0)) == hasGuardian, "guardian keys: all or none");
+        }
+        if (hasGuardian) {
+            for (uint256 i; i < 5; ++i) {
+                for (uint256 j = i + 1; j < 5; ++j) {
+                    require(guardianKeyHashes[i] != guardianKeyHashes[j], "guardian keys: distinct");
+                }
+            }
         }
         // No mainnet fragment ships without the Guardian (3-of-5 ML-DSA, pause and veto only).
         require(hasGuardian || chainId != MAINNET, "mainnet requires the guardian keys");

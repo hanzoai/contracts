@@ -96,3 +96,7 @@ proposal against the sink; it is not a power of this contract.
 - Direct drain before rotation: with the signer key stolen, claims at or under the day's remaining limit pay directly. At 2% of CAP per day, the best case for an attacker is about five daily limits (9.76% of CAP) before a vote-based rotation lands; the ceiling over the ~10-day vote cycle is 20% of CAP. Only the signer rotation (Timelock) ends it. A Guardian pause stops direct claims too, for 7 days.
 - A captured Guardian can delay pending claims: each pause restarts the clock of earlier claims, bounded by the 7-day cooldown and the Guardian's 365-day sunset. It cannot move funds.
 - A signer rotation invalidates honest pending claims too; holders re-file with an attestation from the new key.
+
+## Fragments and the genesis timestamp
+
+`HanzoGenesis.run(genesisStart, genesisTimestamp, chainId, signer, keyHashes)` builds a fragment. `genesisStart` is era 0 of the PoAI schedule; `genesisTimestamp` is block 0, and the Guardian sunset and the Governor's guardian term are `genesisTimestamp + 365 days`. Zero is refused. `REHEARSAL_TIMESTAMP` (1800000000) is the placeholder: `run` logs REHEARSAL and labels the addresses JSON, and mainnet (`36963`) refuses it, so a placeholder cannot become the real sunset. The mainnet rehearsal is `rehearseMainnet`, written under `deployments/rehearsal/`. Guardian key hashes (public) are in `deployments/guardian-key-hashes.json`; five distinct nonzero hashes are required on every chain.
