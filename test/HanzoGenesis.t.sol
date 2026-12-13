@@ -475,6 +475,37 @@ contract HanzoGenesisTest is Test {
         assertFalse(vm.exists("deployments/hanzo-chain-config.json"), "unsuffixed config");
     }
 
+    /// The committed veSI carries its 30-day vote warmup and the bound Timelock in storage (slots 11 and 12), so
+    /// `setWarmup` is usable by the DAO from block 0; the rebuild equals the file slot by slot (see the state test).
+    function test_committedVeSIHasWarmupAndBoundTimelock() public {
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
+        for (uint256 c; c < 3; ++c) {
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = _committed(ids[c]);
+            string memory st = vm.readFile(_file("state", ids[c]));
+            string memory ad = vm.readFile(_file("addresses", ids[c]));
+            string memory base = string.concat('.["', vm.toLowercase(vm.toString(address(t.vesi))), '"].storage');
+            assertEq(vm.parseJsonAddress(ad, ".veSI"), address(t.vesi));
+            assertEq(
+                vm.parseJsonBytes32(st, string.concat(base, '.["', vm.toString(bytes32(uint256(11))), '"]')),
+                bytes32(uint256(30 days)),
+                "warmup slot = 30 days"
+            );
+            assertEq(
+                vm.parseJsonBytes32(st, string.concat(base, '.["', vm.toString(bytes32(uint256(12))), '"]')),
+                bytes32(uint256(uint160(address(t.timelock)))),
+                "timelock slot = the DAO Timelock"
+            );
+            assertEq(t.vesi.warmup(), 30 days);
+            assertEq(t.vesi.timelock(), address(t.timelock));
+            assertEq(t.vesi.MAX_WARMUP(), 180 days);
+            // usable from block 0: only the Timelock, only upward
+            vm.prank(address(t.timelock));
+            t.vesi.setWarmup(60 days);
+            assertEq(t.vesi.warmup(), 60 days);
+        }
+    }
+
     function test_committedFragmentsCarryTheGuardian() public view {
         uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
@@ -648,7 +679,7 @@ contract HanzoGenesisTest is Test {
     }
 
     /// The DAO is reachable from nothing but AI: an ordinary account mints SI against WAI under the daily cap
-    /// (eleven days to the 100,000 veSI proposal threshold), locks it, proposes and passes a setSigner through the
+    /// (eleven days to the 100,000 veSI proposal threshold), locks it, waits out the 30-day veSI warmup, proposes and passes a setSigner through the
     /// Timelock.
     function test_ordinaryAccountMintsLocksProposesAndSetsSigner() public {
         address iam = makeAddr("iam-signer");
@@ -657,7 +688,10 @@ contract HanzoGenesisTest is Test {
         _mintOverDays(h, 11); // veSI decays with the lock, so 100,000 SI falls just short of the threshold
         assertEq(s.si.totalSupply(), 110_000 ether);
         _adv(1);
-        assertGe(s.vesi.getVotes(h), s.governor.proposalThreshold(), "holder can propose");
+        // veSI votes warm up over 30 days (weekly steps): a fresh lock cannot propose at once
+        assertLt(s.vesi.getVotes(h), s.governor.proposalThreshold(), "warmup: not yet");
+        _adv(6 weeks);
+        assertGe(s.vesi.getVotes(h), s.governor.proposalThreshold(), "holder can propose after the warmup");
 
         (address[] memory t, uint256[] memory v, bytes[] memory c) = _setSignerProposal(iam);
         vm.prank(h);

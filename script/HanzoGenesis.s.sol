@@ -248,6 +248,7 @@ contract HanzoGenesis is Script {
         s.si = new GovToken("SI", "SI", DEPLOYER); //                                      nonce 2
         s.xsi = new LiquidLUX(address(s.si), address(s.timelock), address(s.timelock), "xSI", "xSI"); // nonce 3
         s.vesi = new VeVotes(IERC20(address(s.si)), "veSI", "veSI"); //                               nonce 4 (locks SI, not xSI)
+        s.vesi.bindTimelock(address(s.timelock)); // the one caller of setWarmup (a call, no CREATE nonce)
         s.governor = new Governor(
             "Hanzo DAO",
             IVotes(address(s.vesi)),
