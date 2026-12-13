@@ -574,8 +574,11 @@ contract HanzoGenesisTest is Test {
     // ---- first-mover protection (standard v1.16.0: quorum floor, 3-of-5 ML-DSA Guardian) -----
 
     function test_quorumFloor() public view {
-        assertEq(s.governor.quorumFloor(), 100_000 ether);
-        assertEq(s.governor.quorum(block.timestamp - 1), 100_000 ether, "floor binds while veSI is thin");
+        assertEq(s.governor.quorumFloorCap(), 100_000 ether, "cap");
+        assertEq(s.governor.floorShareBps(), 2000, "20% of the raw total");
+        // no veSI at genesis: the ramp is zero and so is quorum
+        assertEq(s.governor.quorumFloor(block.timestamp - 1), 0);
+        assertEq(s.governor.quorum(block.timestamp - 1), 0);
     }
 
     function test_noGuardianWithoutKeys() public view {
@@ -749,6 +752,15 @@ contract HanzoGenesisTest is Test {
         assertLt(s.vesi.getVotes(h), s.governor.proposalThreshold(), "warmup: not yet");
         _adv(6 weeks);
         assertGe(s.vesi.getVotes(h), s.governor.proposalThreshold(), "holder can propose after the warmup");
+        {
+            uint256 snap = block.timestamp - 1;
+            uint256 raw = s.vesi.getPastTotalSupply(snap);
+            uint256 ramp = raw * 2000 / 10_000;
+            uint256 floor = ramp < 100_000 ether ? ramp : 100_000 ether;
+            uint256 four = raw * 4 / 100;
+            assertEq(s.governor.quorum(snap), floor > four ? floor : four, "quorum = max(min(cap, 20% raw), 4% raw)");
+            assertEq(s.governor.quorumFloor(snap), floor);
+        }
 
         (address[] memory t, uint256[] memory v, bytes[] memory c) = _setSignerProposal(iam);
         vm.prank(h);
@@ -766,7 +778,7 @@ contract HanzoGenesisTest is Test {
     /// The floor is at or above the proposal threshold, so clearing the threshold does not by itself carry
     /// quorum; mainnet ships a Guardian besides.
     function test_floorIsAtOrAboveTheProposalThreshold() public view {
-        assertGe(s.governor.quorumFloor(), s.governor.proposalThreshold());
+        assertGe(s.governor.quorumFloorCap(), s.governor.proposalThreshold());
     }
 
     // ---- HG1: the committed state carries the v1.15.x Governor --------------------------------
@@ -778,14 +790,24 @@ contract HanzoGenesisTest is Test {
         address probe = makeAddr("committed-governor");
         vm.etch(probe, vm.parseJsonBytes(st, string.concat(key, ".code")));
         Governor gv = Governor(payable(probe));
-        assertEq(gv.quorumFloor(), 100_000 ether, "floor in committed code");
+        // the cap and the share are storage: read them from the committed state
+        string[] memory slots = vm.parseJsonKeys(st, string.concat(key, ".storage"));
+        bool cap;
+        bool share;
+        for (uint256 i; i < slots.length; ++i) {
+            bytes32 v = vm.parseJsonBytes32(st, string.concat(key, '.storage.["', slots[i], '"]'));
+            if (v == bytes32(uint256(100_000 ether))) cap = true;
+            if (v == bytes32(uint256(2000))) share = true;
+        }
+        assertTrue(cap, "committed quorumFloorCap = 100,000 veSI");
+        assertTrue(share, "committed floorShareBps = 2000");
         assertEq(gv.guardian(), vm.computeCreateAddress(deployer, 9), "the Guardian, nonce 9");
         assertEq(gv.MAX_GUARDIAN_TERM(), 365 days);
     }
 
     function test_pinnedStandardIsAtLeastV1151() public view {
         // quorumFloor and veto exist only from v1.15.0; a pin below it would not compile this file
-        assertEq(s.governor.quorumFloor(), g.QUORUM_FLOOR());
+        assertEq(s.governor.quorumFloorCap(), g.QUORUM_FLOOR());
     }
 
     // ---- per-network signers --------------------------------------------------------------------

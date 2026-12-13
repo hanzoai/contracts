@@ -40,7 +40,7 @@ contract HanzoGenesis is Script {
     uint32 public constant VOTING_PERIOD = 7 days; //    PROPOSAL
     uint256 public constant PROPOSAL_THRESHOLD = 100_000 ether; // PROPOSAL (veSI votes)
     uint256 public constant QUORUM_PERCENT = 4; //       PROPOSAL
-    uint256 public constant QUORUM_FLOOR = 100_000 ether; // owner decision: at or above the proposal threshold
+    uint256 public constant QUORUM_FLOOR = 100_000 ether; // cap of the quorum-floor ramp (min(cap, 20% of veSI)); at or above the proposal threshold
     /// @notice Stand-in for the block-0 timestamp in rehearsal fragments (2027-01-15T08:00:00Z, deliberately not the
     /// era-0 start). The final mainnet fragment is built at launch with the real timestamp; mainnet refuses this one.
     uint64 public constant REHEARSAL_TIMESTAMP = 1_800_000_000;
@@ -314,7 +314,8 @@ contract HanzoGenesis is Script {
         s.xsi.renounceRole(s.xsi.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         s.timelock.renounceRole(s.timelock.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         vm.stopPrank();
-        require(s.governor.quorumFloor() > 0, "quorum floor");
+        require(s.governor.quorumFloorCap() == QUORUM_FLOOR, "quorum floor cap");
+        require(s.governor.floorShareBps() == 2000, "quorum floor share");
         require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), DEPLOYER), "standing canceller");
         if (hasGuardian) {
             require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");
