@@ -60,6 +60,7 @@ contract GenesisClaim is EIP712 {
 
     struct Pending {
         address recipient;
+        uint64 filedAt;
         uint64 readyAt;
         uint64 epoch;
         uint256 amount;
@@ -75,6 +76,12 @@ contract GenesisClaim is EIP712 {
     uint256 public day;
     uint256 public paidToday;
     uint256 public pausedUntil;
+    /// @notice Start of the latest guardian pause. A pending claim filed before it cannot execute until
+    /// `pauseStart` + its own delay: pausing early covers the whole maturity of everything already filed.
+    uint256 public pauseStart;
+    /// @notice The guardian may not pause again before this time (the last pause's expiry + cooldown); an
+    /// early `unpause` does not move it.
+    uint256 public nextPauseAt;
 
     /// @notice Address of the KMS-held key IAM attests with. Zero until the DAO sets it: no claim can
     /// pass while it is zero.
@@ -187,12 +194,13 @@ contract GenesisClaim is EIP712 {
             day = today;
             paidToday = 0;
         }
-        if (amount > dailyLimit - paidToday) {
+        uint256 left = dailyLimit > paidToday ? dailyLimit - paidToday : 0;
+        if (amount > left) {
             // too large for today: wait, counting nothing against the limit
             claimed[key] = true;
             reserved += amount;
             uint256 readyAt = block.timestamp + pendingDelay;
-            pending[key] = Pending(recipient, uint64(readyAt), signerEpoch, amount);
+            pending[key] = Pending(recipient, uint64(block.timestamp), uint64(readyAt), signerEpoch, amount);
             emit ClaimPending(key, recipient, amount, readyAt);
             return;
         }
@@ -257,6 +265,8 @@ contract GenesisClaim is EIP712 {
         if (msg.sender != p.recipient) revert NotRecipient();
         if (block.timestamp < pausedUntil) revert Paused();
         if (block.timestamp < p.readyAt) revert NotReady();
+        // filed before the latest pause: its clock restarts at the pause
+        if (p.filedAt < pauseStart && block.timestamp < pauseStart + (p.readyAt - p.filedAt)) revert NotReady();
         delete pending[key];
         reserved -= p.amount;
         paid += p.amount;
@@ -287,9 +297,11 @@ contract GenesisClaim is EIP712 {
     /// guardian's five ML-DSA keys must have signed this action for this contract. Pause only: it moves no funds.
     function guardianPause(IGuardian.Sig[] calldata sigs) external {
         if (GUARDIAN == address(0)) revert NoGuardian();
-        if (pausedUntil != 0 && block.timestamp < pausedUntil + GUARDIAN_PAUSE_COOLDOWN) revert PauseCooldown();
+        if (block.timestamp < nextPauseAt) revert PauseCooldown();
         IGuardian(GUARDIAN).authorize(2, "", sigs);
+        pauseStart = block.timestamp;
         pausedUntil = block.timestamp + GUARDIAN_PAUSE_TTL;
+        nextPauseAt = pausedUntil + GUARDIAN_PAUSE_COOLDOWN;
         emit GuardianPaused(pausedUntil);
     }
 

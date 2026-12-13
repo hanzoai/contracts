@@ -527,6 +527,7 @@ contract GenesisClaimTest is Funding {
     }
 
     MockGuardian guardian;
+    uint256 f0; // a storage clock: via_ir would re-read block.timestamp after a warp
     uint256 constant LIMIT = 50 ether;
 
     function _limited() internal {
@@ -611,14 +612,18 @@ contract GenesisClaimTest is Funding {
 
     function test_pauseBlocksExecutionAndExpiryDoesNotCancel() public {
         _limited();
-        uint256 t0 = block.timestamp;
+        f0 = block.timestamp;
         _claim(0, alice);
-        vm.warp(t0 + 14 days);
+        vm.warp(f0 + 14 days);
         claim.guardianPause(new IGuardian.Sig[](0));
         vm.prank(alice);
         vm.expectRevert(GenesisClaim.Paused.selector);
         claim.executePending(keys[0]);
-        vm.warp(t0 + 21 days);
+        vm.warp(f0 + 21 days); // pause lapsed, but the claim's clock restarted at the pause
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.warp(f0 + 28 days);
         vm.prank(alice);
         claim.executePending(keys[0]);
         assertEq(alice.balance, 100 ether);
@@ -720,7 +725,7 @@ contract GenesisClaimTest is Funding {
         vm.prank(mallory);
         claim.executePending(keys[0]); // stale: frees the key, pays nothing
         assertEq(mallory.balance, 0);
-        (,,, uint256 amt) = claim.pending(keys[0]);
+        (,,,, uint256 amt) = claim.pending(keys[0]);
         assertEq(amt, 0);
         assertFalse(claim.claimed(keys[0]));
     }
@@ -734,7 +739,7 @@ contract GenesisClaimTest is Funding {
         uint256 dl = block.timestamp + 1 hours;
         // re-file directly, without a separate release call: the stale claim is freed in place
         claim.claim(keys[0], amounts[0], _proof(0), alice, dl, _attest(k2, keys[0], alice, amounts[0], dl));
-        (address r,, uint64 ep, uint256 amt) = claim.pending(keys[0]);
+        (address r,,, uint64 ep, uint256 amt) = claim.pending(keys[0]);
         assertEq(r, alice);
         assertEq(ep, 1);
         assertEq(amt, 100 ether);
@@ -778,5 +783,61 @@ contract GenesisClaimTest is Funding {
         vm.prank(alice);
         claim.executePending(keys[0]);
         assertEq(alice.balance, 100 ether);
+    }
+
+    /// A stolen signer files every large leaf at F; the guardian pauses within the hour. Pre-pause claims restart
+    /// their delay at the pause, so nothing pays at F+14d even though the guardian is in cooldown.
+    function test_pauseEarlyCoversMaturityOfPreFiledClaims() public {
+        _limited();
+        f0 = block.timestamp;
+        uint256 f = f0;
+        _claim(0, mallory);
+        vm.warp(f0 + 1 hours);
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.warp(f0 + 14 days);
+        assertGt(claim.nextPauseAt(), f0 + 14 days); // cooldown: cannot pause again
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.warp(f0 + 1 hours + 14 days);
+        vm.prank(mallory);
+        claim.executePending(keys[0]);
+        assertEq(mallory.balance, 100 ether);
+    }
+
+    function test_claimFiledAfterThePauseKeepsItsOwnDelay() public {
+        _limited();
+        uint256 t0 = block.timestamp;
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.warp(t0 + 7 days);
+        _claim(0, alice);
+        vm.warp(t0 + 21 days);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    function test_unpauseKeepsTheCooldown() public {
+        _limited();
+        uint256 t0 = block.timestamp;
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.prank(timelock);
+        claim.unpause();
+        vm.warp(t0 + 1 days);
+        vm.expectRevert(GenesisClaim.PauseCooldown.selector);
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.warp(t0 + 14 days);
+        claim.guardianPause(new IGuardian.Sig[](0));
+    }
+
+    function test_loweringTheLimitBelowTodaysPayoutsDoesNotBrickClaims() public {
+        _limited();
+        _claim(2, alice); // 42 paid today
+        vm.prank(timelock);
+        claim.setDailyLimit(10 ether);
+        _claim(1, alice); // 7 > 0 left: pending, no revert
+        (,,,, uint256 amt) = claim.pending(keys[1]);
+        assertEq(amt, 7 ether);
+        assertEq(claim.paidToday(), 42 ether);
     }
 }
