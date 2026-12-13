@@ -16,6 +16,7 @@ contract MockReplay {
     mapping(bytes32 root => bool) public attested;
     uint256 public anchors;
     mapping(bytes32 key => bool) public done;
+    uint256 public lastGas;
 
     function attest(bytes32 root) external {
         attested[root] = true;
@@ -23,6 +24,7 @@ contract MockReplay {
     }
 
     fallback(bytes calldata input) external returns (bytes memory) {
+        lastGas = gasleft();
         if (anchors == 0) revert("ErrNoAnchor");
         if (bytes4(input[:4]) != 0x0f000000) revert("ErrSelector");
         if (input.length < 68 || (input.length - 68) % 32 != 0 || (input.length - 68) / 32 > 64) revert("ErrShort");

@@ -321,6 +321,13 @@ contract GenesisClaimTest is Funding {
         assertTrue(MockReplay(PRE).done(bytes32(uint256(uint160(address(c))))));
     }
 
+    function test_fundForwardsBoundedGas() public {
+        GenesisClaim c = _fresh();
+        _anchor(c);
+        c.fund{gas: 5_000_000}(new bytes32[](0));
+        assertLe(MockReplay(PRE).lastGas(), c.FUND_GAS());
+    }
+
     function test_fundWithWrongProofReverts() public {
         GenesisClaim c = _fresh();
         _anchor(c);

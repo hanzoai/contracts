@@ -24,6 +24,9 @@ contract GenesisClaim is EIP712 {
     address public constant PRECOMPILE = 0x0300000000000000000000000000000000000000;
     /// @notice claimReplay(bytes32 key, uint256 amount, bytes32[] proof): key(32) || amount(32) || proof(32*m).
     bytes4 public constant CLAIM_REPLAY = 0x0f000000;
+    /// @notice Gas forwarded to the precompile. Its cost is 200,000; a failed call burns everything forwarded
+    /// (measured against the real precompile), so the forward is bounded here, not left to the caller.
+    uint256 public constant FUND_GAS = 300_000;
 
     bytes32 public constant CLAIM_TYPEHASH =
         keccak256("Claim(bytes32 key,address recipient,uint256 amount,uint256 deadline)");
@@ -83,7 +86,7 @@ contract GenesisClaim is EIP712 {
     function fund(bytes32[] calldata proof) external {
         if (funded) revert AlreadyFunded();
         funded = true;
-        (bool ok, bytes memory ret) = PRECOMPILE.call(
+        (bool ok, bytes memory ret) = PRECOMPILE.call{gas: FUND_GAS}(
             abi.encodePacked(CLAIM_REPLAY, bytes32(uint256(uint160(address(this)))), CAP, proof)
         );
         if (!ok || ret.length != 32 || abi.decode(ret, (uint256)) != CAP || address(this).balance < CAP) {

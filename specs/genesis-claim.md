@@ -45,6 +45,15 @@ signature recovers to `signer`. Then it marks `key` claimed and pays `recipient`
 - The signer is rotated only by the DAO Timelock (`setSigner`), on KMS key rotation. Genesis may ship
   with no signer (zero): every claim then reverts until the DAO sets one.
 
+## Chain requirements
+
+The contract uses PUSH0 and MCOPY (Shanghai and Cancun). The chain config must set `durangoTimestamp`
+and `quasarTimestamp` to 0 or earlier, or every call burns its gas on an invalid opcode. `fund()` forwards
+at most `FUND_GAS` (300,000) to the precompile: a failed `claimReplay` burns what it is given, so the
+bound is in the contract. `fund()` before the anchor reverts `FundFailed`; the precompile has no cheap
+anchor read to pre-check. Verified against the real precompile at luxfi/evm v1.104.60 by the host lane
+(fund before the anchor reverts, after it credits exactly CAP, a second call reverts `AlreadyFunded`).
+
 ## No expiry, no sweep
 
 Replay claims never expire. The contract has no owner, no sweep and no root setter, so it cannot

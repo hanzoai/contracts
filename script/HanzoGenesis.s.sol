@@ -24,6 +24,8 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 ///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address)' 1789776000 36963 <iamSigner|0>
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
 /// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
+/// Needs a chain with Shanghai and Cancun active from genesis (durangoTimestamp and quasarTimestamp 0):
+/// the code uses PUSH0 and MCOPY.
 /// Every number below marked PROPOSAL is the owner's to confirm; nothing else is invented.
 contract HanzoGenesis is Script {
     /// @dev Nobody holds a key for this address; it only fixes the CREATE addresses.
