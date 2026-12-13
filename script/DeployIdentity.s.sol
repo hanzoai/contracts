@@ -2,17 +2,18 @@
 pragma solidity ^0.8.19;
 
 import "forge-std/Script.sol";
-import "../src/AIToken.sol";
 import "../src/identity-registry/HanzoRegistry.sol";
 import "../src/AIFaucet.sol";
 import "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
 /**
  * @title DeployIdentitySystem
- * @dev Deploy complete identity system: AIToken, HanzoRegistry, AIFaucet
+ * @dev Deploy the identity system: HanzoRegistry (UUPS) and AIFaucet, priced in WAI.
+ * $AI is the native coin with no premine, so there is no token to deploy: WAI is the wrapped
+ * form from deployments/hanzo-genesis-addresses.json, passed as WAI=0x...
  *
  * Usage:
- * forge script script/DeployIdentitySystem.s.sol:DeployIdentitySystem --rpc-url $RPC_URL --broadcast
+ * forge script script/DeployIdentity.s.sol:DeployIdentitySystem --rpc-url $RPC_URL --broadcast
  *
  * Networks:
  * - Hanzo Mainnet: --rpc-url https://rpc.hanzo.ai
@@ -30,10 +31,8 @@ contract DeployIdentitySystem is Script {
 
         vm.startBroadcast(deployerPrivateKey);
 
-        // 1. Deploy AIToken
-        address treasury = deployer; // Can be changed to multisig later
-        AIToken aiToken = new AIToken(treasury);
-        console.log("AIToken deployed at:", address(aiToken));
+        // 1. The token is WAI, already at its genesis address.
+        address wai = vm.envAddress("WAI");
 
         // 2. Deploy HanzoNft placeholder (simplified ERC721)
         HanzoNft hanzoNft = new HanzoNft();
@@ -44,38 +43,21 @@ contract DeployIdentitySystem is Script {
         console.log("HanzoRegistry implementation:", address(registryImpl));
 
         // 4. Deploy proxy for HanzoRegistry
-        bytes memory initData = abi.encodeWithSelector(
-            HanzoRegistry.initialize.selector,
-            deployer,
-            address(aiToken),
-            address(hanzoNft)
-        );
+        bytes memory initData =
+            abi.encodeWithSelector(HanzoRegistry.initialize.selector, deployer, wai, address(hanzoNft));
 
-        ERC1967Proxy registryProxy = new ERC1967Proxy(
-            address(registryImpl),
-            initData
-        );
+        ERC1967Proxy registryProxy = new ERC1967Proxy(address(registryImpl), initData);
         console.log("HanzoRegistry proxy:", address(registryProxy));
 
         // 5. Deploy AIFaucet
-        uint256 dripAmount = 100 * 1e18; // 100 AI tokens
+        uint256 dripAmount = 100 * 1e18; // 100 WAI
         uint256 cooldownPeriod = 24 hours;
-        uint256 maxDailyLimit = 500 * 1e18; // 500 AI tokens per day max
+        uint256 maxDailyLimit = 500 * 1e18; // 500 WAI per day max
 
-        AIFaucet faucet = new AIFaucet(
-            address(aiToken),
-            dripAmount,
-            cooldownPeriod,
-            maxDailyLimit
-        );
+        AIFaucet faucet = new AIFaucet(wai, dripAmount, cooldownPeriod, maxDailyLimit);
         console.log("AIFaucet deployed at:", address(faucet));
 
-        // 6. Transfer some AI tokens to faucet for initial distribution
-        uint256 faucetInitialBalance = 100000 * 1e18; // 100k AI tokens
-        aiToken.transfer(address(faucet), faucetInitialBalance);
-        console.log("Transferred", faucetInitialBalance / 1e18, "AI tokens to faucet");
-
-        // 7. Grant HanzoRegistry permission to mint NFTs
+        // 6. Grant HanzoRegistry permission to mint NFTs
         hanzoNft.grantMinterRole(address(registryProxy));
         console.log("Granted minter role to registry");
 
@@ -85,12 +67,12 @@ contract DeployIdentitySystem is Script {
         console.log("\n=== Deployment Summary ===");
         console.log("Network Chain ID:", block.chainid);
         console.log("Deployer:", deployer);
-        console.log("AIToken:", address(aiToken));
+        console.log("WAI:", wai);
         console.log("HanzoNft:", address(hanzoNft));
         console.log("HanzoRegistry (Proxy):", address(registryProxy));
         console.log("HanzoRegistry (Implementation):", address(registryImpl));
         console.log("AIFaucet:", address(faucet));
-        console.log("Faucet drip amount:", dripAmount / 1e18, "AI");
+        console.log("Faucet drip amount:", dripAmount / 1e18, "WAI");
         console.log("Faucet cooldown:", cooldownPeriod / 3600, "hours");
     }
 }

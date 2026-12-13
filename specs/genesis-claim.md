@@ -1,0 +1,83 @@
+# Genesis claim: redeeming the historic usage replay
+
+Status: DESIGN, flagged. No IAM spec for identity binding existed when this was written; the
+attestation below is this repo's proposal and needs IAM's owner to confirm it.
+
+## What is claimed
+
+The replay of cloud usage before genesis is earned by work, so it is mined, not granted. Each entry
+is a leaf in a sorted-pair keccak Merkle tree:
+
+    leaf = keccak256(abi.encodePacked(LEAF_TAG, uint256 chainId, bytes32 key, uint256 amount))
+    LEAF_TAG = keccak256("hanzo/genesis-claim/leaf/v1")
+
+`key` names the IAM identity the usage belongs to. A leaf is 128 bytes and an internal node 64, so
+a node can never verify as a leaf, and the tag keeps the two spaces apart by construction. The chain
+id is in the leaf: each chain (36962, 36963, 36964) has its own root, and one chain's proof pays
+nothing on another. Internal nodes hash the two children in sorted order, so a proof is a plain list
+of siblings (OpenZeppelin `MerkleProof`). `script/claims_tree.py` builds the trees from the replay
+ledger's `claims.csv`; `deployments/genesis-claim-roots.json` records the roots, the total and the
+ledger's sha256.
+
+## Cap
+
+`CAP` is an immutable ceiling on everything the contract ever credits (the ledger's user total,
+64,353.8 AI). `claim()` reverts `CapExceeded` past it, whatever the tree or the signer says. The
+provider line of the ledger is a separate allocation and is not part of this contract.
+
+## How IAM binding is verified
+
+A proof shows the entry exists. It does not show who may spend it. Hanzo IAM attests that `key` is
+bound to a payee address after the user proves control of that identity to IAM (the same sign-in
+as everywhere else; this contract never sees a password or token). The attestation is EIP-712:
+
+    domain  : name "HanzoGenesisClaim", version "1", chainId, verifyingContract
+    message : Claim(bytes32 key, address recipient, uint256 amount, uint256 deadline)
+
+signed by one secp256k1 signer key held in Hanzo KMS (KMS path recorded by ops, never the value).
+`claim()` checks, in order: funded; not already claimed; `deadline` not past; the Merkle proof; the
+signature recovers to `signer`. Then it marks `key` claimed and pays `recipient` natively from the funded balance.
+
+- The signature binds `recipient`, so a relayer can submit but not redirect.
+- `key` and `amount` are signed, so an attestation for one entry cannot redeem another.
+- `deadline` bounds the signature only. It is not a claim TTL. A holder who misses it asks IAM for
+  a fresh attestation; the entry is still there.
+- The signer is rotated only by the DAO Timelock (`setSigner`), on KMS key rotation. Genesis may ship
+  with no signer (zero): every claim then reverts until the DAO sets one.
+
+## Chain requirements
+
+The contract uses PUSH0 and MCOPY (Shanghai and Cancun). The chain config must set `durangoTimestamp`
+and `quasarTimestamp` to 0 or earlier, or every call burns its gas on an invalid opcode. `fund()` forwards
+at most `FUND_GAS` (300,000) to the precompile: a failed `claimReplay` burns what it is given, so the
+bound is in the contract. `fund()` before the anchor reverts `FundFailed`; the precompile has no cheap
+anchor read to pre-check. Verified against the real precompile at luxfi/evm v1.104.60 by the host lane
+(fund before the anchor reverts, after it credits exactly CAP, a second call reverts `AlreadyFunded`).
+
+## Stated residuals
+
+- `fund()` is balance-tolerant: the contract counts as funded once CAP is in its balance, however it got
+  there (its own call, a third party's `claimReplay`, or plain coin). Anyone who sends CAP in plain coin
+  makes `fund()` succeed without the precompile's one-shot credit being spent, so the anchor's bookkeeping
+  and the contract's real funding can diverge. It costs the sender the whole CAP and gains them nothing.
+  Coin above CAP is never paid: `paid` caps total payouts at CAP.
+
+## No expiry, no sweep
+
+Replay claims never expire. The contract has no owner, no sweep and no root setter, so it cannot
+forfeit an entry. What the DAO does with entries nobody redeems is the DAO's decision, taken by
+proposal against the sink; it is not a power of this contract.
+
+## Open items for the owner
+
+1. IAM must expose the attestation endpoint and confirm the signer-key model (one key, KMS-held).
+2. The credit path. $AI is native and the PoAI precompile (0x0300…0000, luxfi/precompile v0.19.29) is its
+   only minter. `fund(proof)` calls `claimReplay` (selector 0x0f000000, key(32) || amount(32) ||
+   proof) once with key = pad32(address(this)) and amount = CAP; the precompile checks the leaf
+   keccak256(key || amount) against the claims root the A-chain attested for the chain, and credits the
+   contract natively. That attested root is the ONE-leaf root `keccak256(pad32(claim) || CAP)`
+   (`HanzoGenesis.anchorRoot`), the same on every chain because the claim address is. The 1,254-leaf IAM
+   tree below lives only inside this contract. The anchor's Cumulative stays 81,314 AI; only CAP is
+   credited here, and the provider line is not claimable. No genesis balance, no external sink. Tested
+   against a mock of the entry point, not the real precompile.
+3. The IAM tree's roots come from the A-chain replay ledger and is fixed at deploy.

@@ -1,14 +1,17 @@
 {
   "lib/forge-std": {
-    "rev": "4f227ab1b9a9a62f587580145951c7ace5e42569"
+    "rev": "04ee608913e6c334973649b2b1a2976260647c1b"
   },
   "lib/openzeppelin-contracts": {
-    "rev": "dbb6104ce834628e473d2173bbc9d47f81a9eec3"
+    "rev": "45f032d1bcf1a88b7bc90154d7eef76c87bf9d45"
   },
   "lib/openzeppelin-contracts-upgradeable": {
-    "rev": "723f8cab09cdae1aca9ec9cc1cfa040c2d4b06c1"
+    "rev": "524c8c98922b00741a2bd84d504885324e848d0f"
+  },
+  "lib/solmate": {
+    "rev": "89365b880c4f3c786bdd453d4b8e8fe410344a69"
   },
   "lib/standard": {
-    "rev": "d63f9852bf99e0e0ab117713b572cf63da3149eb"
+    "rev": "09096429094a0dacccbaabfd56e913ad83cef948"
   }
 }

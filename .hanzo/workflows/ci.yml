@@ -1,0 +1,73 @@
+name: CI
+
+# Native runners only (git.hanzo.ai). A PR builds, tests and format-checks; it publishes nothing.
+# The npm package is published from a v* tag and from nowhere else, through pkg.hanzo.ai.
+# Submodules are NOT recursive: lib/standard carries ~30 nested ones this repo never imports.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  FOUNDRY_PROFILE: ci
+
+jobs:
+  test:
+    name: Build, test, format
+    runs-on: [linux-amd64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - run: forge build
+      - run: forge test --summary
+      - run: forge fmt --check
+
+  publish:
+    name: Publish @hanzo/contracts
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: [linux-amd64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://pkg.hanzo.ai/
+
+      - name: Tag must equal package.json version
+        run: |
+          [ "refs/tags/v$(jq -r .version package.json)" = "$GITHUB_REF" ] || { echo "::error::tag $GITHUB_REF != package.json version"; exit 1; }
+
+      - name: ABIs
+        run: make abi
+
+      - name: Load the publish credential from KMS
+        env:
+          KMS_CLIENT_ID: ${{ secrets.KMS_CLIENT_ID }}
+          KMS_CLIENT_SECRET: ${{ secrets.KMS_CLIENT_SECRET }}
+        run: |
+          KMS=https://kms.hanzo.ai
+          TOKEN=$(curl -sf "$KMS/v1/kms/auth/login" -H 'Content-Type: application/json' \
+            -d "{\"clientId\":\"$KMS_CLIENT_ID\",\"clientSecret\":\"$KMS_CLIENT_SECRET\"}" | jq -r .accessToken)
+          [ -n "$TOKEN" ] && [ "$TOKEN" != null ] || { echo "::error::KMS login failed"; exit 1; }
+          VAL=$(curl -s "$KMS/v1/kms/secrets/NPM_TOKEN?env=prod" -H "Authorization: Bearer $TOKEN" | jq -r '.value // empty')
+          [ -n "$VAL" ] || { echo "::error::NPM_TOKEN absent from KMS"; exit 1; }
+          echo "::add-mask::$VAL"
+          echo "NODE_AUTH_TOKEN=$VAL" >> "$GITHUB_ENV"
+
+      - run: npm publish --access public

@@ -29,7 +29,6 @@ interface HanzoNftInterface {
  * - Arbitrum Sepolia testnet
  */
 contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeable {
-
     // Structs
     struct ClaimIdentityParams {
         string name;
@@ -121,27 +120,22 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
         _disableInitializers();
     }
 
-    function initialize(
-        address owner_,
-        address shinToken_,
-        address hanzoNft_
-    ) public initializer {
+    function initialize(address owner_, address shinToken_, address hanzoNft_) public initializer {
         __Ownable_init(owner_);
         __Ownable2Step_init();
-        __UUPSUpgradeable_init();
 
         shinToken = HanzoTokenInterface(shinToken_);
         hanzoNft = HanzoNftInterface(hanzoNft_);
 
         // Initialize namespaces for all networks
-        namespaces[36963] = "hanzo";           // Hanzo mainnet
-        namespaces[36962] = "hanzo-testnet";   // Hanzo testnet
-        namespaces[96369] = "lux";             // Lux mainnet
-        namespaces[96368] = "lux-testnet";     // Lux testnet
-        namespaces[200200] = "zoo";            // Zoo mainnet
-        namespaces[200201] = "zoo-testnet";    // Zoo testnet
-        namespaces[11155111] = "sepolia";      // Sepolia testnet
-        namespaces[421614] = "arbitrum-sepolia"; // Arbitrum Sepolia
+        namespaces[36_963] = "hanzo"; // Hanzo mainnet
+        namespaces[36_962] = "hanzo-testnet"; // Hanzo testnet
+        namespaces[96_369] = "lux"; // Lux mainnet
+        namespaces[96_368] = "lux-testnet"; // Lux testnet
+        namespaces[200_200] = "zoo"; // Zoo mainnet
+        namespaces[200_201] = "zoo-testnet"; // Zoo testnet
+        namespaces[11_155_111] = "sepolia"; // Sepolia testnet
+        namespaces[421_614] = "arbitrum-sepolia"; // Arbitrum Sepolia
 
         baseRewardsRate = 1e16; // 1% base rate
         rewardsState = RewardsState(1e36, uint32(block.number));
@@ -163,7 +157,9 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
         ClaimIdentityParams calldata params,
         SetDataParams calldata setDataParams,
         Delegation[] calldata delegations
-    ) external {
+    )
+        external
+    {
         string memory identity = _claimIdentity(params, msg.sender);
         _setData(identity, setDataParams);
         if (delegations.length > 0) {
@@ -239,12 +235,16 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
         string calldata name,
         uint256 namespace,
         bool validReferrer
-    ) public pure returns (uint256) {
+    )
+        public
+        pure
+        returns (uint256)
+    {
         uint256 length = bytes(name).length;
         uint256 baseStake;
 
         if (length == 1) {
-            baseStake = 10000 * 1e18;
+            baseStake = 10_000 * 1e18;
         } else if (length == 2) {
             baseStake = 5000 * 1e18;
         } else if (length == 3) {
@@ -279,10 +279,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Set multiple identity data in batch
      */
-    function setDataBatched(
-        string[] calldata identities,
-        SetDataParams[] calldata setDataParams
-    ) external {
+    function setDataBatched(string[] calldata identities, SetDataParams[] calldata setDataParams) external {
         if (identities.length != setDataParams.length) revert InputArityMismatch();
 
         for (uint256 i = 0; i < identities.length; i++) {
@@ -294,11 +291,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Set encryption and signature keys
      */
-    function setKeys(
-        string calldata identity,
-        string calldata encryptionKey,
-        string calldata signatureKey
-    ) external {
+    function setKeys(string calldata identity, string calldata encryptionKey, string calldata signatureKey) external {
         _requireOwner(identity);
 
         IdentityData storage data = _identityData[identity];
@@ -312,10 +305,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Set node address
      */
-    function setNodeAddress(
-        string calldata identity,
-        string calldata nodeAddress
-    ) external {
+    function setNodeAddress(string calldata identity, string calldata nodeAddress) external {
         _requireOwner(identity);
 
         string[] memory nodes = new string[](1);
@@ -332,10 +322,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Set proxy nodes
      */
-    function setProxyNodes(
-        string calldata identity,
-        string[] calldata proxyNodes
-    ) external {
+    function setProxyNodes(string calldata identity, string[] calldata proxyNodes) external {
         _requireOwner(identity);
 
         IdentityData storage data = _identityData[identity];
@@ -364,11 +351,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Decrease stake for an identity
      */
-    function decreaseStake(
-        string calldata name,
-        uint256 namespace,
-        uint256 amount
-    ) external {
+    function decreaseStake(string calldata name, uint256 namespace, uint256 amount) external {
         string memory identity = getIdentity(name, namespace);
         _requireOwner(identity);
 
@@ -386,10 +369,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Set delegations for an identity
      */
-    function setDelegations(
-        string calldata identity,
-        Delegation[] calldata delegations
-    ) external {
+    function setDelegations(string calldata identity, Delegation[] calldata delegations) external {
         _requireOwner(identity);
         _setDelegations(identity, delegations);
     }
@@ -464,11 +444,7 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
     /**
      * @dev Update custom records for an identity
      */
-    function updateRecords(
-        string calldata identity,
-        string[] calldata keys,
-        string[] calldata values
-    ) external {
+    function updateRecords(string calldata identity, string[] calldata keys, string[] calldata values) external {
         _requireOwner(identity);
         if (keys.length != values.length) revert InputArityMismatch();
 
@@ -515,12 +491,30 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
 
     // Reward functions (simplified)
     function accruel(string calldata identity) external {}
-    function claimRewards(string calldata identity) external returns (uint256) { return 0; }
-    function claimRewardsBatched(string[] calldata identities) external returns (uint256) { return 0; }
-    function claimStakingRewards(string calldata identity) external returns (uint256) { return 0; }
-    function claimStakingRewardsBatched(string[] calldata identities) external returns (uint256) { return 0; }
-    function claimDelegationRewards(string calldata identity) external returns (uint256) { return 0; }
-    function claimDelegationRewardsBatched(string[] calldata identities) external returns (uint256) { return 0; }
+
+    function claimRewards(string calldata identity) external returns (uint256) {
+        return 0;
+    }
+
+    function claimRewardsBatched(string[] calldata identities) external returns (uint256) {
+        return 0;
+    }
+
+    function claimStakingRewards(string calldata identity) external returns (uint256) {
+        return 0;
+    }
+
+    function claimStakingRewardsBatched(string[] calldata identities) external returns (uint256) {
+        return 0;
+    }
+
+    function claimDelegationRewards(string calldata identity) external returns (uint256) {
+        return 0;
+    }
+
+    function claimDelegationRewardsBatched(string[] calldata identities) external returns (uint256) {
+        return 0;
+    }
 
     // View functions
     function ownerOf(string calldata identity) external view returns (address) {
@@ -558,12 +552,11 @@ contract HanzoRegistry is Initializable, UUPSUpgradeable, Ownable2StepUpgradeabl
 
         for (uint256 i = 0; i < b.length; i++) {
             bytes1 char = b[i];
-            if (!(
-                (char >= 0x30 && char <= 0x39) || // 0-9
-                (char >= 0x41 && char <= 0x5A) || // A-Z
-                (char >= 0x61 && char <= 0x7A) || // a-z
-                (char == 0x5F)                     // _
-            )) {
+            if (!((char >= 0x30 && char <= 0x39) // 0-9
+                        || (char >= 0x41 && char <= 0x5A) // A-Z
+                        || (char >= 0x61 && char <= 0x7A) // a-z
+                        || (char == 0x5F) // _
+                )) {
                 return false;
             }
         }
