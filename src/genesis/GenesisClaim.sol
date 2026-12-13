@@ -51,7 +51,7 @@ contract GenesisClaim is EIP712 {
     /// @notice True once the precompile has credited CAP to this contract.
     bool public funded;
 
-    event Funded(uint256 amount);
+    event Funded(uint256 amount, bool creditedByThisCall);
     event Claimed(bytes32 indexed key, address indexed recipient, uint256 amount);
     event SignerSet(address indexed signer);
 
@@ -84,13 +84,15 @@ contract GenesisClaim is EIP712 {
     function fund(bytes32[] calldata proof) external {
         if (funded) revert AlreadyFunded();
         funded = true;
-        (bool ok, bytes memory ret) = PRECOMPILE.call{gas: FUND_GAS}(
+        (bool ok,) = PRECOMPILE.call{gas: FUND_GAS}(
             abi.encodePacked(CLAIM_REPLAY, bytes32(uint256(uint160(address(this)))), CAP, proof)
         );
-        if (!ok || ret.length != 32 || abi.decode(ret, (uint256)) != CAP || address(this).balance < CAP) {
-            revert FundFailed();
-        }
-        emit Funded(CAP);
+        // The credit goes to the key's address whoever submits it, so a third party may have called
+        // `claimReplay` first and made this call fail as already claimed. The balance is the truth: funded
+        // means CAP is here, however it arrived. `paid` still caps every payout at CAP, so extra coin
+        // sent to this contract is never paid out.
+        if (address(this).balance < CAP) revert FundFailed();
+        emit Funded(CAP, ok);
     }
 
     /// @notice Redeem `key` for `amount`, paid to `recipient`. Anyone may submit; the attestation

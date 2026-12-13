@@ -403,6 +403,58 @@ contract GenesisClaimTest is Funding {
         other.claim(keys[0], amounts[0], _proof(0), alice, dl, att);
     }
 
+    // H1 (defense in depth): a third party credits the contract through claimReplay first; fund() still lands.
+    function test_fundSurvivesAFrontRun() public {
+        GenesisClaim c = _fresh();
+        _anchor(c);
+        bytes32 key = bytes32(uint256(uint160(address(c))));
+        vm.prank(makeAddr("front-runner"));
+        (bool ok,) = PRE.call(abi.encodePacked(bytes4(0x0f000000), key, CAP));
+        assertTrue(ok);
+        assertEq(address(c).balance, CAP);
+        c.fund(new bytes32[](0)); // the precompile now says already claimed; the balance is already CAP
+        assertTrue(c.funded());
+        uint256 dl = block.timestamp + 1 hours;
+        c.claim(keys[0], amounts[0], _proof(0), alice, dl, _attestFor(c, keys[0], alice, amounts[0], dl));
+        assertEq(alice.balance, amounts[0]);
+    }
+
+    // A failed precompile call with no balance behind it is still a revert.
+    function test_fundWithoutBalanceStillReverts() public {
+        GenesisClaim c = _fresh();
+        _anchor(c);
+        bytes32[] memory bad = new bytes32[](1);
+        bad[0] = keccak256("x");
+        vm.expectRevert(GenesisClaim.FundFailed.selector);
+        c.fund(bad);
+    }
+
+    // Coin sent to the contract is never paid out beyond CAP in total.
+    function test_donationDoesNotRaisePayoutsAboveCap() public {
+        for (uint256 i; i < 4; ++i) {
+            _claim(i, address(uint160(0x3000 + i)));
+        }
+        assertEq(claim.paid(), CAP);
+        vm.deal(address(claim), 1000 ether); // a donation, after the cap is spent
+        // every key is claimed; a forged extra entry would need the signer and a proof, and the cap is spent
+        uint256 dl = block.timestamp + 1 hours;
+        bytes32 k = keccak256("extra");
+        bytes memory att = _attestFor(claim, k, alice, 1 ether, dl);
+        vm.expectRevert(GenesisClaim.BadProof.selector);
+        claim.claim(k, 1 ether, new bytes32[](0), alice, dl, att);
+        assertEq(claim.paid(), CAP);
+        assertEq(address(claim).balance, 1000 ether);
+    }
+
+    function test_donationBeforeClaimsStillCapsTotal() public {
+        vm.deal(address(claim), address(claim).balance + 500 ether);
+        for (uint256 i; i < 4; ++i) {
+            _claim(i, address(uint160(0x4000 + i)));
+        }
+        assertEq(claim.paid(), CAP);
+        assertEq(address(claim).balance, 500 ether, "the donation is never paid out");
+    }
+
     function _attestFor(
         GenesisClaim c,
         bytes32 key,
