@@ -48,8 +48,21 @@ contract GenesisClaim is EIP712 {
     /// @notice After a pause lapses, the guardian waits this long before it may pause again.
     uint256 public constant GUARDIAN_PAUSE_COOLDOWN = 7 days;
 
-    /// @notice Most wei that may be paid out in one UTC day. Timelock-settable; a leaf above it
-    /// cannot be claimed until the DAO raises it.
+    /// @notice Delay before a claim larger than the day's remaining limit may be executed.
+    uint256 public constant PENDING_DELAY = 7 days;
+
+    struct Pending {
+        address recipient;
+        uint64 readyAt;
+        uint256 amount;
+    }
+
+    /// @notice Claims waiting out `PENDING_DELAY`, by key. Their amount is reserved against CAP.
+    mapping(bytes32 key => Pending) public pending;
+    uint256 public reserved;
+
+    /// @notice Most wei that may be paid out directly in one UTC day. Timelock-settable. A leaf above the
+    /// day's remainder is not refused: it waits `PENDING_DELAY`, then its recipient executes it.
     uint256 public dailyLimit;
     uint256 public day;
     uint256 public paidToday;
@@ -71,6 +84,8 @@ contract GenesisClaim is EIP712 {
     event DailyLimitSet(uint256 limit);
     event GuardianPaused(uint256 until);
     event Unpaused();
+    event ClaimPending(bytes32 indexed key, address indexed recipient, uint256 amount, uint256 readyAt);
+    event ClaimCancelled(bytes32 indexed key);
 
     error ZeroAddress();
     error NotTimelock();
@@ -83,7 +98,9 @@ contract GenesisClaim is EIP712 {
     error NotFunded();
     error FundFailed();
     error PayFailed();
-    error DailyLimitExceeded();
+    error NotPending();
+    error NotReady();
+    error NotRecipient();
     error Paused();
     error NoGuardian();
     error PauseCooldown();
@@ -147,7 +164,7 @@ contract GenesisClaim is EIP712 {
         if (claimed[key]) revert AlreadyClaimed();
         if (block.timestamp > deadline) revert AttestationExpired();
         if (!MerkleProof.verifyCalldata(proof, ROOT, leaf(key, amount))) revert BadProof();
-        if (amount > CAP - paid) revert CapExceeded();
+        if (amount > CAP - paid - reserved) revert CapExceeded();
 
         bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CLAIM_TYPEHASH, key, recipient, amount, deadline)));
         (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecoverCalldata(digest, attestation);
@@ -158,7 +175,15 @@ contract GenesisClaim is EIP712 {
             day = today;
             paidToday = 0;
         }
-        if (amount > dailyLimit - paidToday) revert DailyLimitExceeded();
+        if (amount > dailyLimit - paidToday) {
+            // too large for today: wait, counting nothing against the limit
+            claimed[key] = true;
+            reserved += amount;
+            uint256 readyAt = block.timestamp + PENDING_DELAY;
+            pending[key] = Pending(recipient, uint64(readyAt), amount);
+            emit ClaimPending(key, recipient, amount, readyAt);
+            return;
+        }
         paidToday += amount;
 
         claimed[key] = true;
@@ -184,6 +209,33 @@ contract GenesisClaim is EIP712 {
         if (signer_ == address(0)) revert ZeroAddress();
         signer = signer_;
         emit SignerSet(signer_);
+    }
+
+    /// @notice Pay a pending claim once its delay has passed. Only its recipient may execute, and not while paused.
+    /// It does not count against the daily limit: the delay, the pause and the cancel are its control.
+    function executePending(bytes32 key) external {
+        Pending memory p = pending[key];
+        if (p.amount == 0) revert NotPending();
+        if (msg.sender != p.recipient) revert NotRecipient();
+        if (block.timestamp < pausedUntil) revert Paused();
+        if (block.timestamp < p.readyAt) revert NotReady();
+        delete pending[key];
+        reserved -= p.amount;
+        paid += p.amount;
+        (bool sent,) = p.recipient.call{value: p.amount}("");
+        if (!sent) revert PayFailed();
+        emit Claimed(key, p.recipient, p.amount);
+    }
+
+    /// @notice Cancel a pending claim and free its key to be claimed again with a fresh attestation. DAO only.
+    function cancelPending(bytes32 key) external {
+        if (msg.sender != TIMELOCK) revert NotTimelock();
+        Pending memory p = pending[key];
+        if (p.amount == 0) revert NotPending();
+        delete pending[key];
+        reserved -= p.amount;
+        claimed[key] = false;
+        emit ClaimCancelled(key);
     }
 
     /// @notice Set the daily payout ceiling. DAO only.

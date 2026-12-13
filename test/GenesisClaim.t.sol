@@ -544,12 +544,18 @@ contract GenesisClaimTest is Funding {
 
     function test_drainIsCappedAtTheDailyLimit() public {
         _limited();
-        // a forged signer takes 7 + 42 + 1 = 50 (the limit); the 100 leaf cannot pass today
+        // a forged signer takes 7 + 42 + 1 = 50 (the limit) directly; the 100 leaf only goes pending, and the DAO cancels it
         _claim(1, mallory);
         _claim(2, mallory);
         _claim(3, mallory);
-        vm.expectRevert(GenesisClaim.DailyLimitExceeded.selector);
-        this.claimExt(0, mallory);
+        _claim(0, mallory);
+        assertEq(mallory.balance, 50 ether);
+        vm.prank(timelock);
+        claim.cancelPending(keys[0]);
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotPending.selector);
+        claim.executePending(keys[0]);
         assertEq(mallory.balance, 50 ether);
     }
 
@@ -557,14 +563,88 @@ contract GenesisClaimTest is Funding {
         _claim(i, to);
     }
 
-    function test_leafAboveLimitWaitsForTheDao() public {
+    function test_largeLeafWaitsSevenDaysThenPays() public {
         _limited();
-        vm.expectRevert(GenesisClaim.DailyLimitExceeded.selector);
-        this.claimExt(0, alice);
-        vm.prank(timelock);
-        claim.setDailyLimit(100 ether);
-        _claim(0, alice);
+        uint256 t0 = block.timestamp;
+        _claim(0, alice); // 100 > 50: pending
+        assertEq(alice.balance, 0);
+        assertEq(claim.reserved(), 100 ether);
+        assertEq(claim.paidToday(), 0);
+        assertTrue(claim.claimed(keys[0]));
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.warp(t0 + 7 days);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotRecipient.selector);
+        claim.executePending(keys[0]);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
         assertEq(alice.balance, 100 ether);
+        assertEq(claim.reserved(), 0);
+        assertEq(claim.paid(), 100 ether);
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotPending.selector);
+        claim.executePending(keys[0]);
+    }
+
+    function test_pendingCountsNothingAgainstTheDailyLimit() public {
+        _limited();
+        _claim(0, alice);
+        _claim(1, alice);
+        _claim(2, alice); // 7 + 42 = 49 direct
+        assertEq(claim.paidToday(), 49 ether);
+    }
+
+    function test_noDoubleClaimThroughPendingAndDirect() public {
+        _limited();
+        _claim(0, alice);
+        vm.expectRevert(GenesisClaim.AlreadyClaimed.selector);
+        this.claimExt(0, alice);
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        vm.expectRevert(GenesisClaim.AlreadyClaimed.selector);
+        this.claimExt(0, alice);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    function test_pauseBlocksExecutionAndExpiryDoesNotCancel() public {
+        _limited();
+        uint256 t0 = block.timestamp;
+        _claim(0, alice);
+        vm.warp(t0 + 7 days);
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.Paused.selector);
+        claim.executePending(keys[0]);
+        vm.warp(t0 + 14 days);
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    function test_timelockCancelsAndKeyCanBeFiledAgain() public {
+        _limited();
+        _claim(0, alice);
+        vm.expectRevert(GenesisClaim.NotTimelock.selector);
+        claim.cancelPending(keys[0]);
+        vm.prank(timelock);
+        claim.cancelPending(keys[0]);
+        assertEq(claim.reserved(), 0);
+        assertFalse(claim.claimed(keys[0]));
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotPending.selector);
+        claim.executePending(keys[0]);
+        _claim(0, alice);
+        assertEq(claim.reserved(), 100 ether);
+    }
+
+    function test_pendingReservesCap() public {
+        _limited();
+        _claim(0, alice);
+        assertEq(claim.CAP() - claim.paid() - claim.reserved(), 50 ether);
     }
 
     function test_limitResetsNextDay() public {
