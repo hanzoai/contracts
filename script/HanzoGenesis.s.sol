@@ -216,7 +216,7 @@ contract HanzoGenesis is Script {
     /// @dev Everything keyed to block 0 derives from the one timestamp: the Governor's quorum-numerator, cap and
     /// share checkpoints (slots 0xa, 0xd, 0xe; entry 0 packs value << 48 | clock key) and the Guardian sunset.
     /// A checkpoint keyed to any other time zeroes quorum, so a mismatch is refused here.
-    function _assertOneClock(Stack memory s, uint64 genesisTimestamp, bool hasGuardian) internal view {
+    function assertOneClock(Stack memory s, uint64 genesisTimestamp, bool hasGuardian) public view {
         require(block.timestamp == genesisTimestamp, "clock");
         uint256[3] memory slots = [uint256(0xa), 0xd, 0xe];
         for (uint256 i; i < 3; ++i) {
@@ -336,7 +336,7 @@ contract HanzoGenesis is Script {
         vm.stopPrank();
         require(s.governor.quorumFloorCap() == QUORUM_FLOOR, "quorum floor cap");
         require(s.governor.floorShareBps() == 2000, "quorum floor share");
-        _assertOneClock(s, genesisTimestamp, hasGuardian);
+        assertOneClock(s, genesisTimestamp, hasGuardian);
         require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), DEPLOYER), "standing canceller");
         if (hasGuardian) {
             require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");

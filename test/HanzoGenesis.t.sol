@@ -829,6 +829,18 @@ contract HanzoGenesisTest is Test {
         assertEq(gv.MAX_GUARDIAN_TERM(), 365 days);
     }
 
+    /// The one-clock assertion passes at the build time and refuses any other clock or any other claimed timestamp.
+    function test_oneClockRefusesAMismatch() public {
+        uint64 t = uint64(START);
+        g.assertOneClock(s, t, false);
+        vm.warp(START + 1);
+        vm.expectRevert(bytes("clock"));
+        g.assertOneClock(s, t, false);
+        // the clock now agrees with the claim, but the Governor's checkpoints are keyed to the build time
+        vm.expectRevert(bytes("checkpoint key"));
+        g.assertOneClock(s, t + 1, false);
+    }
+
     function test_pinnedStandardIsAtLeastV1151() public view {
         // quorumFloor and veto exist only from v1.15.0; a pin below it would not compile this file
         assertEq(s.governor.quorumFloorCap(), g.QUORUM_FLOOR());
