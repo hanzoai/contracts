@@ -44,6 +44,10 @@ contract HanzoGenesis is Script {
     /// @notice Stand-in for the block-0 timestamp in rehearsal fragments (2027-01-15T08:00:00Z, deliberately not the
     /// era-0 start). The final mainnet fragment is built at launch with the real timestamp; mainnet refuses this one.
     uint64 public constant REHEARSAL_TIMESTAMP = 1_800_000_000;
+    /// @notice Block-0 timestamp staged by the Hanzo chain lane (2026-12-13T00:00:00Z, end of replay epoch 84). The
+    /// devnet, testnet and mainnet-rehearsal fragments use it; the mainnet launch fragment still waits for the
+    /// coordinator's confirmation at fire time and may use this or a later value, passed explicitly.
+    uint64 public constant STAGED_TIMESTAMP = 1_797_120_000;
     uint256 public constant GUARDIAN_TERM = 365 days; // owner decision (the Guardian's own sunset is 365 days from its deployment)
 
     struct Stack {
@@ -76,12 +80,19 @@ contract HanzoGenesis is Script {
         _emit(s, genesisStart, genesisTimestamp, chainId, signer, "deployments/", sfx);
     }
 
-    /// @notice A mainnet rehearsal fragment: the placeholder timestamp, written under `deployments/rehearsal/` so it
-    /// can never be mistaken for, or overwrite, the launch fragment.
-    function rehearseMainnet(uint64 genesisStart, address signer, bytes32[5] calldata guardianKeyHashes) external {
-        Stack memory s = rehearsal(genesisStart, MAINNET, signer, guardianKeyHashes);
+    /// @notice A mainnet rehearsal fragment, written under `deployments/rehearsal/` so it can never be mistaken for,
+    /// or overwrite, the launch fragment. Any nonzero timestamp is accepted here (the staged value, or the placeholder).
+    function rehearseMainnet(
+        uint64 genesisStart,
+        uint64 genesisTimestamp,
+        address signer,
+        bytes32[5] calldata guardianKeyHashes
+    )
+        external
+    {
+        Stack memory s = rehearsal(genesisStart, genesisTimestamp, MAINNET, signer, guardianKeyHashes);
         vm.createDir("deployments/rehearsal", true);
-        _emit(s, genesisStart, REHEARSAL_TIMESTAMP, MAINNET, signer, "deployments/rehearsal/", "-36963");
+        _emit(s, genesisStart, genesisTimestamp, MAINNET, signer, "deployments/rehearsal/", "-36963");
     }
 
     function _emit(
@@ -95,8 +106,8 @@ contract HanzoGenesis is Script {
     )
         internal
     {
-        bool rehearsal = genesisTimestamp == REHEARSAL_TIMESTAMP;
-        if (rehearsal) console2.log("REHEARSAL: placeholder genesis timestamp, not for launch", genesisTimestamp);
+        bool placeholder = genesisTimestamp == REHEARSAL_TIMESTAMP;
+        if (placeholder) console2.log("REHEARSAL: placeholder genesis timestamp, not for launch", genesisTimestamp);
         string memory k = "addrs";
         vm.serializeAddress(k, "deployer", DEPLOYER);
         vm.serializeUint(k, "chainId", chainId);
@@ -106,7 +117,11 @@ contract HanzoGenesis is Script {
         vm.serializeString(
             k,
             "genesisTimestampStatus",
-            rehearsal ? "REHEARSAL placeholder: regenerate at launch with the block-0 timestamp" : "block 0"
+            placeholder
+                ? "REHEARSAL placeholder: regenerate at launch with the block-0 timestamp"
+                : genesisTimestamp == STAGED_TIMESTAMP
+                    ? "staged block-0 value from the chain lane; the mainnet launch fragment waits for the coordinator's confirmation at fire time"
+                    : "block 0"
         );
         vm.serializeAddress(k, "Timelock", address(s.timelock));
         vm.serializeAddress(k, "WAI", address(s.wai));
@@ -177,10 +192,11 @@ contract HanzoGenesis is Script {
         return _build(genesisStart, genesisTimestamp, chainId, signer, guardianKeyHashes);
     }
 
-    /// @notice The rehearsal stack of a network: the placeholder timestamp, any chain (mainnet included). Read by
-    /// tests of the committed rehearsal fragments; `run` and `deploy` never accept the placeholder on mainnet.
+    /// @notice The rehearsal stack of a network at a given timestamp, any chain (mainnet included). Read by tests of
+    /// the committed rehearsal fragments; `run` and `deploy` never accept the placeholder on mainnet.
     function rehearsal(
         uint64 genesisStart,
+        uint64 genesisTimestamp,
         uint64 chainId,
         address signer,
         bytes32[5] memory guardianKeyHashes
@@ -188,7 +204,7 @@ contract HanzoGenesis is Script {
         public
         returns (Stack memory)
     {
-        return _build(genesisStart, REHEARSAL_TIMESTAMP, chainId, signer, guardianKeyHashes);
+        return _build(genesisStart, genesisTimestamp, chainId, signer, guardianKeyHashes);
     }
 
     function _build(

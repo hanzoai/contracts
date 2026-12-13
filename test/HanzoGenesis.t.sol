@@ -64,8 +64,9 @@ contract HanzoGenesisTest is Test {
     /// Rebuild a committed fragment from source with the timestamp and keys it was generated with.
     function _committed(uint64 chainId) internal returns (HanzoGenesis.Stack memory) {
         uint64 ts = _ts(chainId);
-        return ts == g.REHEARSAL_TIMESTAMP()
-            ? g.rehearsal(START, chainId, address(0), _real(chainId))
+        // the mainnet fragment committed before launch is a rehearsal, built through the rehearsal entry
+        return chainId == 36_963
+            ? g.rehearsal(START, ts, chainId, address(0), _real(chainId))
             : g.deploy(START, ts, chainId, address(0), _real(chainId));
     }
 
@@ -346,7 +347,8 @@ contract HanzoGenesisTest is Test {
             assertEq(vm.parseJsonAddress(ad, ".Guardian"), address(t.guardian));
             assertEq(address(t.guardian), vm.computeCreateAddress(deployer, 9));
             assertEq(vm.parseJsonString(ad, ".guardianStatus"), "3-of-5 ML-DSA");
-            assertEq(vm.parseJsonUint(ad, ".genesisTimestamp"), g.REHEARSAL_TIMESTAMP(), "rehearsal fragment");
+            assertEq(vm.parseJsonUint(ad, ".genesisTimestamp"), g.STAGED_TIMESTAMP(), "staged block-0 value");
+            assertEq(vm.parseJsonUint(ad, ".genesisTimestamp"), 1_797_120_000);
             assertEq(vm.parseJsonUint(ad, ".genesisStart"), START);
             // sunset runs from the block-0 timestamp recorded in the fragment
             uint256 ts = vm.parseJsonUint(ad, ".genesisTimestamp");
@@ -391,6 +393,20 @@ contract HanzoGenesisTest is Test {
         g.deploy(START, ts, 36_963, address(0), _keys());
         // testnet and devnet may rehearse
         g.deploy(START, ts, 36_962, address(0), _none());
+    }
+
+    /// The staged block-0 value is accepted as an argument on every chain, and is not the placeholder.
+    function test_stagedTimestampIsAcceptedOnAllChains() public {
+        uint64 ts = g.STAGED_TIMESTAMP();
+        assertEq(ts, 1_797_120_000);
+        assertTrue(ts != g.REHEARSAL_TIMESTAMP(), "staged value is not the placeholder");
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
+        for (uint256 c; c < 3; ++c) {
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = g.deploy(START, ts, ids[c], address(0), _real(ids[c]));
+            assertEq(t.guardian.SUNSET(), uint256(ts) + 365 days);
+            assertEq(t.governor.guardianUntil(), uint256(ts) + 365 days);
+        }
     }
 
     function test_zeroGenesisTimestampIsRefused() public {
