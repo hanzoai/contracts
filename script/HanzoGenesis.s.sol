@@ -142,6 +142,12 @@ contract HanzoGenesis is Script {
         vm.writeJson(out, string.concat(dir, "hanzo-genesis-addresses", sfx, ".json"));
         vm.writeJson(chainConfig(chainId), string.concat(dir, "hanzo-chain-config", sfx, ".json"));
         vm.dumpState(string.concat(dir, "hanzo-genesis-state", sfx, ".json"));
+        require(
+            vm.parseJsonUint(
+                    vm.readFile(string.concat(dir, "hanzo-genesis-addresses", sfx, ".json")), ".genesisTimestamp"
+                ) == genesisTimestamp,
+            "fragment header timestamp"
+        );
         console2.log("Timelock", address(s.timelock));
         console2.log("SI", address(s.si));
     }
@@ -205,6 +211,20 @@ contract HanzoGenesis is Script {
         returns (Stack memory)
     {
         return _build(genesisStart, genesisTimestamp, chainId, signer, guardianKeyHashes);
+    }
+
+    /// @dev Everything keyed to block 0 derives from the one timestamp: the Governor's quorum-numerator, cap and
+    /// share checkpoints (slots 0xa, 0xd, 0xe; entry 0 packs value << 48 | clock key) and the Guardian sunset.
+    /// A checkpoint keyed to any other time zeroes quorum, so a mismatch is refused here.
+    function _assertOneClock(Stack memory s, uint64 genesisTimestamp, bool hasGuardian) internal view {
+        require(block.timestamp == genesisTimestamp, "clock");
+        uint256[3] memory slots = [uint256(0xa), 0xd, 0xe];
+        for (uint256 i; i < 3; ++i) {
+            require(uint256(vm.load(address(s.governor), bytes32(slots[i]))) == 1, "one checkpoint");
+            uint256 entry = uint256(vm.load(address(s.governor), bytes32(uint256(keccak256(abi.encode(slots[i]))))));
+            require(entry & ((1 << 48) - 1) == genesisTimestamp, "checkpoint key");
+        }
+        if (hasGuardian) require(s.guardian.SUNSET() == uint256(genesisTimestamp) + GUARDIAN_TERM, "sunset");
     }
 
     function _build(
@@ -316,6 +336,7 @@ contract HanzoGenesis is Script {
         vm.stopPrank();
         require(s.governor.quorumFloorCap() == QUORUM_FLOOR, "quorum floor cap");
         require(s.governor.floorShareBps() == 2000, "quorum floor share");
+        _assertOneClock(s, genesisTimestamp, hasGuardian);
         require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), DEPLOYER), "standing canceller");
         if (hasGuardian) {
             require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");
