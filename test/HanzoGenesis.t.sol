@@ -18,7 +18,7 @@ contract HanzoGenesisTest is Test {
         g = new HanzoGenesis();
         deployer = g.DEPLOYER();
         fresh = vm.snapshotState();
-        s = g.deploy(START, 36963, address(0));
+        s = g.deploy(START, 36963, address(0), address(0));
     }
 
     function _all() internal view returns (address[8] memory a) {
@@ -157,7 +157,7 @@ contract HanzoGenesisTest is Test {
     function test_addressesIndependentOfGenesisStart() public {
         address[8] memory first = _all();
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36963, address(0));
+        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, 36963, address(0), address(0));
         address[8] memory second = [
             address(t.timelock),
             address(t.wai),
@@ -193,7 +193,7 @@ contract HanzoGenesisTest is Test {
         address iam = makeAddr("iam");
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam);
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], iam, address(0));
             GenesisClaim gc = t.claim;
             assertEq(address(gc), vm.computeCreateAddress(deployer, 8), "nonce 8");
             assertEq(
@@ -216,7 +216,7 @@ contract HanzoGenesisTest is Test {
         uint64[2] memory ids = [uint64(36962), 36964];
         for (uint256 c; c < 2; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0));
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
             assertEq(address(t.si), first[2]);
             assertEq(address(t.governor), first[5]);
         }
@@ -226,7 +226,7 @@ contract HanzoGenesisTest is Test {
         uint64[3] memory ids = [uint64(36962), 36963, 36964];
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0));
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
             string memory sfx = ids[c] == 36963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
             string memory st = vm.readFile(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
             address[9] memory a = [
@@ -250,6 +250,42 @@ contract HanzoGenesisTest is Test {
             assertEq(vm.parseJsonAddress(ad, ".GenesisClaim"), address(t.claim));
             assertEq(vm.parseJsonBytes32(ad, ".claimsAnchorRoot"), g.anchorRoot(t.claim));
         }
+    }
+
+    // ---- first-mover protection (standard v1.15.0: quorum floor + optional guardian) ----------
+
+    function test_quorumFloorAboveProposalThreshold() public view {
+        assertEq(s.governor.quorumFloor(), 1_000_000 ether);
+        assertGt(s.governor.quorumFloor(), s.governor.proposalThreshold());
+        assertEq(s.governor.quorum(block.timestamp - 1), 1_000_000 ether, "floor binds while veSI is thin");
+    }
+
+    function test_noGuardianByDefault() public view {
+        assertEq(s.governor.guardian(), address(0));
+        assertFalse(s.governor.guardianActive());
+    }
+
+    function test_guardianIsVetoOnlyAndTimeBounded() public {
+        address guardian = makeAddr("guardian");
+        vm.revertToState(fresh);
+        HanzoGenesis.Stack memory t = g.deploy(START, 36963, address(0), guardian);
+        assertEq(t.governor.guardian(), guardian);
+        assertEq(t.governor.guardianUntil(), START + 90 days);
+        assertTrue(t.governor.guardianActive());
+        assertFalse(t.timelock.hasRole(t.timelock.PROPOSER_ROLE(), guardian));
+        assertFalse(t.timelock.hasRole(t.timelock.CANCELLER_ROLE(), guardian));
+        vm.warp(START + 90 days);
+        assertFalse(t.governor.guardianActive());
+    }
+
+    function test_onlyTheGovernorCancels() public view {
+        bytes32 canceller = s.timelock.CANCELLER_ROLE();
+        assertTrue(s.timelock.hasRole(canceller, address(s.governor)));
+        address[8] memory a = _all();
+        for (uint256 i; i < a.length; ++i) {
+            if (a[i] != address(s.governor)) assertFalse(s.timelock.hasRole(canceller, a[i]));
+        }
+        assertFalse(s.timelock.hasRole(canceller, deployer));
     }
 }
 

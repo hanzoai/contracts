@@ -21,7 +21,7 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 /// Addresses come from (DEPLOYER, nonce), so they are the same on every machine for a given
 /// (`genesisStart`, `chainId`, `signer`). There is no premine: every supply is zero and no
 /// account holds native AI. Run:
-///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address)' 1789776000 36963 <iamSigner|0>
+///   forge script script/HanzoGenesis.s.sol --sig 'run(uint64,uint64,address,address)' 1789776000 36963 <iamSigner|0> <guardian|0>
 /// 1789776000 = 2026-09-19T00:00:00Z, era 0 start. Chains: 36963 Hanzo, 36962 testnet, 36964 devnet.
 /// Writes deployments/hanzo-genesis-{addresses,state}.json (36963; others get a `-<chainId>` suffix).
 /// Needs a chain with Shanghai and Cancun active from genesis (durangoTimestamp and quasarTimestamp 0):
@@ -37,6 +37,8 @@ contract HanzoGenesis is Script {
     uint32 public constant VOTING_PERIOD = 7 days; //    PROPOSAL
     uint256 public constant PROPOSAL_THRESHOLD = 100_000 ether; // PROPOSAL (veSI votes)
     uint256 public constant QUORUM_PERCENT = 4; //       PROPOSAL
+    uint256 public constant QUORUM_FLOOR = 1_000_000 ether; // standard lane's genesis parameter: binds while veSI is thin
+    uint256 public constant GUARDIAN_TERM = 90 days; //  PROPOSAL (veto only, at most 180 days, used only if a guardian is given)
 
     struct Stack {
         Timelock timelock;
@@ -50,8 +52,8 @@ contract HanzoGenesis is Script {
         GenesisClaim claim;
     }
 
-    function run(uint64 genesisStart, uint64 chainId, address signer) external {
-        Stack memory s = deploy(genesisStart, chainId, signer);
+    function run(uint64 genesisStart, uint64 chainId, address signer, address guardian) external {
+        Stack memory s = deploy(genesisStart, chainId, signer, guardian);
         string memory k = "addrs";
         vm.serializeAddress(k, "deployer", DEPLOYER);
         vm.serializeUint(k, "chainId", chainId);
@@ -80,8 +82,12 @@ contract HanzoGenesis is Script {
 
     /// @notice Deploys and wires the stack from DEPLOYER at nonce 0, then hands every role away.
     /// `signer` is the KMS-held IAM attestation key (zero: claims stay closed until the DAO sets it);
-    /// GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
-    function deploy(uint64 genesisStart, uint64 chainId, address signer) public returns (Stack memory s) {
+    /// `guardian` is the owner-provided veto-only multisig (zero: none; the quorum floor alone then guards
+    /// the first-mover window). GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
+    function deploy(uint64 genesisStart, uint64 chainId, address signer, address guardian)
+        public
+        returns (Stack memory s)
+    {
         require(chainId == 36962 || chainId == 36963 || chainId == 36964, "hanzo chain");
         vm.chainId(chainId);
         vm.warp(genesisStart);
@@ -103,7 +109,9 @@ contract HanzoGenesis is Script {
             VOTING_PERIOD,
             PROPOSAL_THRESHOLD,
             QUORUM_PERCENT,
-            0
+            QUORUM_FLOOR,
+            guardian,
+            guardian == address(0) ? 0 : GUARDIAN_TERM
         ); //                                                                                         nonce 5
         s.params = new PoAIParams(address(s.timelock), genesisStart); //                              nonce 6
         s.minter = new GovMinter(
@@ -125,6 +133,12 @@ contract HanzoGenesis is Script {
         s.xsi.renounceRole(s.xsi.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         s.timelock.renounceRole(s.timelock.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         vm.stopPrank();
+        require(s.governor.quorumFloor() > 0, "quorum floor");
+        require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), DEPLOYER), "standing canceller");
+        if (guardian != address(0)) {
+            require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");
+            require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), guardian), "guardian role");
+        }
         // The minter's right to mint SI is itself a DAO act (grant MINTER_ROLE via proposal);
         // genesis does not pre-grant it, so SI starts with zero supply.
     }
