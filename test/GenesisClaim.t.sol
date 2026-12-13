@@ -623,7 +623,7 @@ contract GenesisClaimTest is Funding {
         vm.prank(alice);
         vm.expectRevert(GenesisClaim.NotReady.selector);
         claim.executePending(keys[0]);
-        vm.warp(f0 + 28 days);
+        vm.warp(f0 + 28 days + 1 hours);
         vm.prank(alice);
         claim.executePending(keys[0]);
         assertEq(alice.balance, 100 ether);
@@ -799,10 +799,66 @@ contract GenesisClaimTest is Funding {
         vm.prank(mallory);
         vm.expectRevert(GenesisClaim.NotReady.selector);
         claim.executePending(keys[0]);
-        vm.warp(f0 + 1 hours + 14 days);
+        vm.warp(f0 + 2 hours + 14 days);
         vm.prank(mallory);
         claim.executePending(keys[0]);
         assertEq(mallory.balance, 100 ether);
+    }
+
+    /// Ordering 1: the guardian re-pauses the moment it is allowed; a batched execution at the same instant
+    /// cannot win, because maturity is strictly after the earliest re-pause time.
+    function test_repauseLandsBeforeMaturity() public {
+        _limited();
+        f0 = block.timestamp;
+        _claim(0, mallory);
+        vm.warp(f0 + 1 hours);
+        claim.guardianPause(new IGuardian.Sig[](0)); // P = f0 + 1h
+        uint256 again = claim.nextPauseAt(); // P + 14d
+        vm.warp(again);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector); // not executable at the re-pause instant
+        claim.executePending(keys[0]);
+        claim.guardianPause(new IGuardian.Sig[](0)); // re-pause first
+        vm.warp(again + 1 hours);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.Paused.selector);
+        claim.executePending(keys[0]);
+        assertEq(mallory.balance, 0);
+    }
+
+    /// Ordering 2: nobody re-pauses; the claim pays one margin after the earliest re-pause time.
+    function test_noRepausePaysAfterTheMargin() public {
+        _limited();
+        f0 = block.timestamp;
+        _claim(0, alice);
+        vm.warp(f0 + 1 hours);
+        claim.guardianPause(new IGuardian.Sig[](0));
+        uint256 again = claim.nextPauseAt();
+        vm.warp(again + claim.MATURITY_MARGIN() - 1);
+        vm.prank(alice);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.warp(again + claim.MATURITY_MARGIN());
+        vm.prank(alice);
+        claim.executePending(keys[0]);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    function test_pendingDelayCeiling() public {
+        _limited();
+        vm.startPrank(timelock);
+        vm.expectRevert(GenesisClaim.DelayAboveCeiling.selector);
+        claim.setPendingDelay(60 days + 1);
+        vm.expectRevert(GenesisClaim.DelayAboveCeiling.selector);
+        claim.setPendingDelay(type(uint64).max);
+        vm.expectRevert(GenesisClaim.DelayAboveCeiling.selector);
+        claim.setPendingDelay(type(uint256).max);
+        claim.setPendingDelay(60 days);
+        vm.stopPrank();
+        f0 = block.timestamp;
+        _claim(0, alice);
+        (,, uint64 ready,,) = claim.pending(keys[0]);
+        assertEq(uint256(ready), f0 + 60 days);
     }
 
     function test_claimFiledAfterThePauseKeepsItsOwnDelay() public {

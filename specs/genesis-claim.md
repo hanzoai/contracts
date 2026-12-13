@@ -94,7 +94,10 @@ proposal against the sink; it is not a power of this contract.
 ## Residuals
 
 - Direct drain before rotation: with the signer key stolen, claims at or under the day's remaining limit pay directly. At 2% of CAP per day, the best case for an attacker is about five daily limits (9.76% of CAP) before a vote-based rotation lands; the ceiling over the ~10-day vote cycle is 20% of CAP. Only the signer rotation (Timelock) ends it. A Guardian pause stops direct claims too, for 7 days.
-- A captured Guardian can delay pending claims: each pause restarts the clock of earlier claims, bounded by the 7-day cooldown and the Guardian's 365-day sunset. It cannot move funds.
+- A captured Guardian can hold over-limit pending claims until its own sunset (genesisTimestamp + 365 days): every pause restarts the clock of earlier claims, so the bound is the sunset, not the cooldown. The Timelock can still `cancelPending` and `unpause`. It cannot move funds.
+- Maturity margin: a claim filed before a pause executes no earlier than `MATURITY_MARGIN` (1 hour) after the guardian's next allowed pause (`nextPauseAt`), so the guardian always lands its extension first; a batched execution cannot race it.
+- Delay bounds: `setPendingDelay` accepts 7 to 60 days; a delay near 2^64 cannot wrap the uint64 `readyAt`.
+- Committed state is verified in full: every account's code, balance, nonce and every storage slot, in both directions, for 36962, 36964 and the mainnet rehearsal. Tampering with the signer slot, `dailyLimit` or an extra slot in SI makes `test_committedStateMatchesBuild` fail.
 - A signer rotation invalidates honest pending claims too; holders re-file with an attestation from the new key.
 
 ## Fragments and the genesis timestamp

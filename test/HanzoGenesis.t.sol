@@ -65,9 +65,10 @@ contract HanzoGenesisTest is Test {
     function _committed(uint64 chainId) internal returns (HanzoGenesis.Stack memory) {
         uint64 ts = _ts(chainId);
         // the mainnet fragment committed before launch is a rehearsal, built through the rehearsal entry
+        address signer = vm.parseJsonAddress(vm.readFile(_file("addresses", chainId)), ".signer");
         return chainId == 36_963
-            ? g.rehearsal(START, ts, chainId, address(0), _real(chainId))
-            : g.deploy(START, ts, chainId, address(0), _real(chainId));
+            ? g.rehearsal(START, ts, chainId, signer, _real(chainId))
+            : g.deploy(START, ts, chainId, signer, _real(chainId));
     }
 
     /// The block-0 timestamp a committed fragment was built with.
@@ -242,13 +243,50 @@ contract HanzoGenesisTest is Test {
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
             HanzoGenesis.Stack memory t = _committed(ids[c]);
-            string memory j = vm.readFile(_file("state", ids[c]));
-            address[10] memory a = _ten(t);
-            for (uint256 i; i < a.length; ++i) {
-                string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
-                assertEq(keccak256(vm.parseJsonBytes(j, string.concat(key, ".code"))), keccak256(a[i].code), "code");
-                assertEq(vm.parseJsonUint(j, string.concat(key, ".balance")), 0, "balance");
+            _assertStateIdentical(ids[c], t);
+        }
+    }
+
+    /// The committed state is exactly what the source builds: the same accounts, and for each the same code,
+    /// balance, nonce and every storage slot, in both directions. A tampered slot, an extra slot or a missing
+    /// one fails here.
+    function _assertStateIdentical(uint64 id, HanzoGenesis.Stack memory t) internal {
+        string memory dump = string.concat("cache/rebuild-", vm.toString(uint256(id)), ".json");
+        vm.dumpState(dump);
+        string memory a = vm.readFile(_file("state", id));
+        string memory b = vm.readFile(dump);
+        string[] memory accts = vm.parseJsonKeys(a, "$");
+        address[10] memory ten = _ten(t);
+        assertEq(accts.length, 11, "accounts: deployer + nine contracts + guardian");
+        for (uint256 i; i < 11; ++i) {
+            address want = i == 10 ? deployer : ten[i];
+            bool found;
+            for (uint256 k; k < 11; ++k) {
+                if (vm.parseAddress(accts[k]) == want) found = true;
             }
+            assertTrue(found, "expected account missing from the committed state");
+        }
+        for (uint256 i; i < accts.length; ++i) {
+            _assertAccount(a, b, accts[i]);
+        }
+    }
+
+    function _assertAccount(string memory a, string memory b, string memory acct) internal view {
+        string memory key = string.concat('.["', acct, '"]');
+        address who = vm.parseAddress(acct);
+        assertTrue(vm.keyExistsJson(b, key), "account not in the build");
+        assertEq(keccak256(vm.parseJsonBytes(a, string.concat(key, ".code"))), keccak256(who.code), "code");
+        assertEq(vm.parseJsonUint(a, string.concat(key, ".balance")), who.balance, "balance");
+        assertEq(vm.parseJsonUint(a, string.concat(key, ".nonce")), vm.getNonce(who), "nonce");
+        string memory sk = string.concat(key, ".storage");
+        string[] memory ak = vm.keyExistsJson(a, sk) ? vm.parseJsonKeys(a, sk) : new string[](0);
+        string[] memory bk = vm.keyExistsJson(b, sk) ? vm.parseJsonKeys(b, sk) : new string[](0);
+        assertEq(ak.length, bk.length, "storage slot count");
+        for (uint256 s; s < ak.length; ++s) {
+            string memory slot = string.concat(sk, '.["', ak[s], '"]');
+            bytes32 want = vm.parseJsonBytes32(a, slot);
+            assertEq(want, vm.load(who, vm.parseBytes32(ak[s])), "slot vs build");
+            assertEq(want, vm.parseJsonBytes32(b, slot), "slot vs dump");
         }
     }
 

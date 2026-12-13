@@ -50,6 +50,11 @@ contract GenesisClaim is EIP712 {
 
     /// @notice Floor of the pending delay.
     uint256 public constant MIN_PENDING_DELAY = 7 days;
+    /// @notice Ceiling of the pending delay: no delay near 2^64 can wrap the uint64 `readyAt`.
+    uint256 public constant MAX_PENDING_DELAY = 60 days;
+    /// @notice A claim filed before a pause matures this long after the guardian's next allowed pause, so the guardian
+    /// always has a window to extend before any batched execution can land.
+    uint256 public constant MATURITY_MARGIN = 1 hours;
     /// @notice Delay before a claim larger than the day's remaining limit may be executed. Default 14 days:
     /// a signer rotation by the DAO takes voting delay 1d + voting period 7d + timelock 2d = 10 days, so the
     /// rotation lands 4 days before the first pending claim of a stolen-key drain is executable. Timelock-settable,
@@ -119,6 +124,7 @@ contract GenesisClaim is EIP712 {
     error NotReady();
     error NotRecipient();
     error DelayBelowFloor();
+    error DelayAboveCeiling();
     error Paused();
     error NoGuardian();
     error PauseCooldown();
@@ -234,10 +240,11 @@ contract GenesisClaim is EIP712 {
         emit SignerSet(signer_);
     }
 
-    /// @notice Set the pending delay, at least `MIN_PENDING_DELAY`. DAO only.
+    /// @notice Set the pending delay, within [`MIN_PENDING_DELAY`, `MAX_PENDING_DELAY`]. DAO only.
     function setPendingDelay(uint256 delay) external {
         if (msg.sender != TIMELOCK) revert NotTimelock();
         if (delay < MIN_PENDING_DELAY) revert DelayBelowFloor();
+        if (delay > MAX_PENDING_DELAY) revert DelayAboveCeiling();
         pendingDelay = delay;
         emit PendingDelaySet(delay);
     }
@@ -265,8 +272,13 @@ contract GenesisClaim is EIP712 {
         if (msg.sender != p.recipient) revert NotRecipient();
         if (block.timestamp < pausedUntil) revert Paused();
         if (block.timestamp < p.readyAt) revert NotReady();
-        // filed before the latest pause: its clock restarts at the pause
-        if (p.filedAt < pauseStart && block.timestamp < pauseStart + (p.readyAt - p.filedAt)) revert NotReady();
+        // filed before the latest pause: its clock restarts at the pause, and it matures strictly after the
+        // guardian's next allowed pause, so the guardian can always extend first
+        if (p.filedAt < pauseStart) {
+            uint256 restart = pauseStart + (p.readyAt - p.filedAt);
+            if (nextPauseAt > restart) restart = nextPauseAt;
+            if (block.timestamp < restart + MATURITY_MARGIN) revert NotReady();
+        }
         delete pending[key];
         reserved -= p.amount;
         paid += p.amount;

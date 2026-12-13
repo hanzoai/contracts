@@ -10,7 +10,7 @@ evm_version = "cancun"
 # no CBOR metadata tail: committed code hashes must not depend on source paths or the checkout layout
 bytecode_hash = "none"
 cbor_metadata = false
-fs_permissions = [{ access = "read-write", path = "./deployments" }]
+fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read-write", path = "./cache" }]
 
 remappings = [
     "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
