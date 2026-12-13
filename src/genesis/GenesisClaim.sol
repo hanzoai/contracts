@@ -4,6 +4,7 @@ pragma solidity ^0.8.31;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
+import {IGuardian} from "@luxfi/governance/interfaces/IGuardian.sol";
 
 /// @title GenesisClaim
 /// @notice Redeems the historic usage replay. An entry is a leaf
@@ -41,6 +42,19 @@ contract GenesisClaim is EIP712 {
     /// @notice The only account that may rotate the IAM signer: the DAO Timelock.
     address public immutable TIMELOCK;
 
+    /// @notice The post-quantum guardian multisig; zero means none. Its only power here is `guardianPause`.
+    address public immutable GUARDIAN;
+    uint256 public constant GUARDIAN_PAUSE_TTL = 7 days;
+    /// @notice After a pause lapses, the guardian waits this long before it may pause again.
+    uint256 public constant GUARDIAN_PAUSE_COOLDOWN = 7 days;
+
+    /// @notice Most wei that may be paid out in one UTC day. Timelock-settable; a leaf above it
+    /// cannot be claimed until the DAO raises it.
+    uint256 public dailyLimit;
+    uint256 public day;
+    uint256 public paidToday;
+    uint256 public pausedUntil;
+
     /// @notice Address of the KMS-held key IAM attests with. Zero until the DAO sets it: no claim can
     /// pass while it is zero.
     address public signer;
@@ -54,6 +68,9 @@ contract GenesisClaim is EIP712 {
     event Funded(uint256 amount, bool creditedByThisCall);
     event Claimed(bytes32 indexed key, address indexed recipient, uint256 amount);
     event SignerSet(address indexed signer);
+    event DailyLimitSet(uint256 limit);
+    event GuardianPaused(uint256 until);
+    event Unpaused();
 
     error ZeroAddress();
     error NotTimelock();
@@ -66,10 +83,28 @@ contract GenesisClaim is EIP712 {
     error NotFunded();
     error FundFailed();
     error PayFailed();
+    error DailyLimitExceeded();
+    error Paused();
+    error NoGuardian();
+    error PauseCooldown();
 
     /// @param signer_ the IAM attestation key; zero at genesis is allowed (claims stay closed until the DAO sets it).
-    constructor(bytes32 root, address timelock, address signer_, uint256 cap) EIP712("HanzoGenesisClaim", "1") {
+    /// @param guardian_ the Guardian multisig (zero: none).
+    /// @param dailyLimit_ payout ceiling per UTC day (wei).
+    constructor(
+        bytes32 root,
+        address timelock,
+        address signer_,
+        uint256 cap,
+        address guardian_,
+        uint256 dailyLimit_
+    )
+        EIP712("HanzoGenesisClaim", "1")
+    {
         if (timelock == address(0) || cap == 0) revert ZeroAddress();
+        GUARDIAN = guardian_;
+        dailyLimit = dailyLimit_;
+        emit DailyLimitSet(dailyLimit_);
         ROOT = root;
         TIMELOCK = timelock;
         CAP = cap;
@@ -108,6 +143,7 @@ contract GenesisClaim is EIP712 {
         external
     {
         if (!funded) revert NotFunded();
+        if (block.timestamp < pausedUntil) revert Paused();
         if (claimed[key]) revert AlreadyClaimed();
         if (block.timestamp > deadline) revert AttestationExpired();
         if (!MerkleProof.verifyCalldata(proof, ROOT, leaf(key, amount))) revert BadProof();
@@ -116,6 +152,14 @@ contract GenesisClaim is EIP712 {
         bytes32 digest = _hashTypedDataV4(keccak256(abi.encode(CLAIM_TYPEHASH, key, recipient, amount, deadline)));
         (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecoverCalldata(digest, attestation);
         if (err != ECDSA.RecoverError.NoError || recovered != signer || signer == address(0)) revert BadAttestation();
+
+        uint256 today = block.timestamp / 1 days;
+        if (today != day) {
+            day = today;
+            paidToday = 0;
+        }
+        if (amount > dailyLimit - paidToday) revert DailyLimitExceeded();
+        paidToday += amount;
 
         claimed[key] = true;
         paid += amount;
@@ -140,5 +184,29 @@ contract GenesisClaim is EIP712 {
         if (signer_ == address(0)) revert ZeroAddress();
         signer = signer_;
         emit SignerSet(signer_);
+    }
+
+    /// @notice Set the daily payout ceiling. DAO only.
+    function setDailyLimit(uint256 limit) external {
+        if (msg.sender != TIMELOCK) revert NotTimelock();
+        dailyLimit = limit;
+        emit DailyLimitSet(limit);
+    }
+
+    /// @notice Stop claims for `GUARDIAN_PAUSE_TTL`; it lapses by itself and cannot be extended. Three of the
+    /// guardian's five ML-DSA keys must have signed this action for this contract. Pause only: it moves no funds.
+    function guardianPause(IGuardian.Sig[] calldata sigs) external {
+        if (GUARDIAN == address(0)) revert NoGuardian();
+        if (pausedUntil != 0 && block.timestamp < pausedUntil + GUARDIAN_PAUSE_COOLDOWN) revert PauseCooldown();
+        IGuardian(GUARDIAN).authorize(2, "", sigs);
+        pausedUntil = block.timestamp + GUARDIAN_PAUSE_TTL;
+        emit GuardianPaused(pausedUntil);
+    }
+
+    /// @notice Lift a pause early. DAO only.
+    function unpause() external {
+        if (msg.sender != TIMELOCK) revert NotTimelock();
+        pausedUntil = 0;
+        emit Unpaused();
     }
 }

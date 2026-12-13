@@ -50,7 +50,7 @@ contract RedClaim is Funding {
         }
         bytes32 n01 = _pair(lf[0], lf[1]);
         bytes32 n23 = _pair(lf[2], lf[3]);
-        GenesisClaim c = new GenesisClaim(_pair(n01, n23), address(0x71), vm.addr(iamKey), 4 ether);
+        GenesisClaim c = new GenesisClaim(_pair(n01, n23), address(0x71), vm.addr(iamKey), 4 ether, address(0), 4 ether);
         _fund(c);
         (bytes32 k, bytes32 a) = n01 < n23 ? (n01, n23) : (n23, n01);
         uint256 amt = uint256(a);
@@ -67,7 +67,8 @@ contract RedClaim is Funding {
         bytes32 k1 = keccak256("b");
         bytes32 l0 = _leaf(k0, ANCHOR_CUM);
         bytes32 l1 = _leaf(k1, ANCHOR_CUM);
-        GenesisClaim c = new GenesisClaim(_pair(l0, l1), address(0x71), vm.addr(iamKey), ANCHOR_CUM);
+        GenesisClaim c =
+            new GenesisClaim(_pair(l0, l1), address(0x71), vm.addr(iamKey), ANCHOR_CUM, address(0), ANCHOR_CUM);
         _fund(c);
         bytes32[] memory p = new bytes32[](1);
         uint256 dl = block.timestamp + 1;
@@ -90,12 +91,12 @@ contract RedClaim is Funding {
         bytes32 root = _pair(leaf36963, other);
         bytes32[] memory p = new bytes32[](1);
         p[0] = other;
-        GenesisClaim c1 = new GenesisClaim(root, address(0x71), vm.addr(iamKey), amt);
+        GenesisClaim c1 = new GenesisClaim(root, address(0x71), vm.addr(iamKey), amt, address(0), amt);
         _fund(c1);
         uint256 dl = block.timestamp + 1;
         c1.claim(k, amt, p, eve, dl, _att(c1, k, eve, amt, dl));
         vm.chainId(96_369);
-        GenesisClaim c2 = new GenesisClaim(root, address(0x71), vm.addr(iamKey), amt);
+        GenesisClaim c2 = new GenesisClaim(root, address(0x71), vm.addr(iamKey), amt, address(0), amt);
         _fund(c2);
         bytes memory att = _att(c2, k, eve, amt, dl);
         vm.expectRevert(GenesisClaim.BadProof.selector);

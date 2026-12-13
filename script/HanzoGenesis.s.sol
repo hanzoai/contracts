@@ -168,7 +168,7 @@ contract HanzoGenesis is Script {
             string memory j = vm.readFile("deployments/genesis-claim-roots.json");
             bytes32 root = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(chainId)), ".root"));
             uint256 cap = vm.parseUint(vm.parseJsonString(j, ".total_wei"));
-            s.claim = new GenesisClaim(root, address(s.timelock), signer, cap); //   nonce 8
+            s.claim = new GenesisClaim(root, address(s.timelock), signer, cap, guardian, cap / 50); //   nonce 8
         }
 
         if (hasGuardian) {

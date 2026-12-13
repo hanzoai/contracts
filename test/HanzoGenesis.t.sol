@@ -305,6 +305,8 @@ contract HanzoGenesisTest is Test {
     }
 
     function test_noGuardianWithoutKeys() public view {
+        assertEq(s.claim.GUARDIAN(), address(0));
+        assertEq(s.claim.dailyLimit(), s.claim.CAP() / 50);
         assertEq(address(s.guardian), address(0));
         assertEq(s.governor.guardian(), address(0));
         assertFalse(s.governor.guardianActive());
@@ -320,6 +322,8 @@ contract HanzoGenesisTest is Test {
         assertEq(t.minter.guardian(), gd);
         assertEq(t.governor.guardianUntil(), START + 365 days);
         assertEq(t.guardian.SUNSET(), START + 365 days);
+        assertEq(t.claim.GUARDIAN(), gd);
+        assertEq(t.claim.dailyLimit(), t.claim.CAP() / 50);
         assertTrue(t.governor.guardianActive());
         assertFalse(t.timelock.hasRole(t.timelock.PROPOSER_ROLE(), gd));
         assertFalse(t.timelock.hasRole(t.timelock.CANCELLER_ROLE(), gd));

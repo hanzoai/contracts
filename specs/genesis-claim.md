@@ -81,3 +81,9 @@ proposal against the sink; it is not a power of this contract.
    credited here, and the provider line is not claimable. No genesis balance, no external sink. Tested
    against a mock of the entry point, not the real precompile.
 3. The IAM tree's roots come from the A-chain replay ledger and is fixed at deploy.
+
+## Containment (round 5)
+
+- Daily limit: `dailyLimit` wei per UTC day, default CAP/50 (2%, 1,287.076 SI on the 1254-leaf tree); `setDailyLimit` is Timelock-only. A leaf above the limit cannot be claimed until the DAO raises it: three leaves are (1,297.8; 1,512.0; 31,055.5 SI; 33,865.3 SI together, 52.6% of CAP).
+- Guardian pause: `guardianPause(sigs)` needs 3-of-5 ML-DSA via `Guardian.authorize(2, "", sigs)`; claims stop for 7 days, it lapses alone, cannot be extended, and the guardian waits 7 days after expiry before pausing again. The Timelock may `unpause`. Pause moves no funds. `GUARDIAN` is an immutable set from the precomputed nonce-9 address (as in GovMinter), so there is no deployment cycle; zero means none.
+- Guardian sunset: the fragment is state at `genesisStart`, so `Guardian.SUNSET` and `Governor.guardianUntil` equal `genesisStart + 365 days`. `genesisStart` must equal the genesis block timestamp; a later launch against an earlier `genesisStart` shortens the term. Tested in `test_guardianWiringWithFiveKeys`.
