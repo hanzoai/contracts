@@ -212,6 +212,33 @@ contract HanzoGenesisTest is Test {
         }
     }
 
+    /// No committed account carries a solc metadata tail (CBOR keys "ipfs" or "solc"): the tail hashes source
+    /// paths, so it would make the code depend on where the repo was checked out.
+    function test_committedCodeHasNoMetadataTail() public view {
+        string[2] memory files =
+            ["deployments/hanzo-genesis-state-36962.json", "deployments/hanzo-genesis-state-36964.json"];
+        address[8] memory a = _all();
+        for (uint256 f; f < files.length; ++f) {
+            string memory j = vm.readFile(files[f]);
+            for (uint256 i; i < a.length; ++i) {
+                bytes memory code =
+                    vm.parseJsonBytes(j, string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"].code'));
+                assertFalse(_has(code, hex"6469706673"), "ipfs metadata");
+                assertFalse(_has(code, hex"64736f6c63"), "solc metadata");
+            }
+        }
+    }
+
+    function _has(bytes memory hay, bytes memory needle) internal pure returns (bool) {
+        if (hay.length < needle.length) return false;
+        for (uint256 i; i + needle.length <= hay.length; ++i) {
+            uint256 k;
+            while (k < needle.length && hay[i + k] == needle[k]) ++k;
+            if (k == needle.length) return true;
+        }
+        return false;
+    }
+
     // ---- GenesisClaim in the fragment (GC0 seam) ------------------------------------------
 
     function test_claimDeployedWithChainRootAndCap() public {
