@@ -827,6 +827,46 @@ contract GenesisClaimTest is Funding {
     }
 
     /// Ordering 2: nobody re-pauses; the claim pays one margin after the earliest re-pause time.
+    /// A claim filed in the very block of the pause (public mempool) restarts like one filed earlier: filing is
+    /// impossible once paused, so filedAt == pauseStart means "before the pause".
+    function test_sameSecondAsThePauseRestartsTheClock() public {
+        _limited();
+        f0 = block.timestamp;
+        _claim(0, mallory); // filed at f0
+        claim.guardianPause(new IGuardian.Sig[](0)); // pauseStart == f0
+        assertEq(claim.pauseStart(), f0);
+        vm.warp(f0 + 14 days); // would have matured without the restart
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        uint256 again = claim.nextPauseAt();
+        vm.warp(again);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector); // not at the re-pause instant either
+        claim.executePending(keys[0]);
+        vm.warp(again + 1 hours);
+        vm.prank(mallory);
+        claim.executePending(keys[0]);
+        assertEq(mallory.balance, 100 ether);
+    }
+
+    /// Control: filed one second before the pause behaves the same.
+    function test_oneSecondBeforeThePauseRestartsTheClock() public {
+        _limited();
+        f0 = block.timestamp;
+        _claim(0, mallory);
+        vm.warp(f0 + 1);
+        claim.guardianPause(new IGuardian.Sig[](0));
+        vm.warp(f0 + 1 + 14 days);
+        vm.prank(mallory);
+        vm.expectRevert(GenesisClaim.NotReady.selector);
+        claim.executePending(keys[0]);
+        vm.warp(claim.nextPauseAt() + 1 hours);
+        vm.prank(mallory);
+        claim.executePending(keys[0]);
+        assertEq(mallory.balance, 100 ether);
+    }
+
     function test_noRepausePaysAfterTheMargin() public {
         _limited();
         f0 = block.timestamp;

@@ -55,10 +55,11 @@ contract GenesisClaim is EIP712 {
     /// @notice A claim filed before a pause matures this long after the guardian's next allowed pause, so the guardian
     /// always has a window to extend before any batched execution can land.
     uint256 public constant MATURITY_MARGIN = 1 hours;
-    /// @notice Delay before a claim larger than the day's remaining limit may be executed. Default 14 days:
-    /// a signer rotation by the DAO takes voting delay 1d + voting period 7d + timelock 2d = 10 days, so the
-    /// rotation lands 4 days before the first pending claim of a stolen-key drain is executable. Timelock-settable,
-    /// never below `MIN_PENDING_DELAY`; a change applies to claims filed after it.
+    /// @notice Delay before a claim larger than the day's remaining limit may be executed. Default 14 days.
+    /// A vote-based signer rotation takes 10 days (voting delay 1d + period 7d + timelock 2d) once a proposer holds
+    /// the threshold in warmed veSI, which with the 30-day veSI warmup is not before about day 32 of the chain, so
+    /// in the launch window the Guardian pause, not the rotation, is what holds pending claims (see the specs).
+    /// Timelock-settable, never below `MIN_PENDING_DELAY`; a change applies to claims filed after it.
     uint256 public pendingDelay = 14 days;
     /// @notice Incremented by every signer rotation. A pending claim only executes under the epoch it was filed in.
     uint64 public signerEpoch;
@@ -272,9 +273,9 @@ contract GenesisClaim is EIP712 {
         if (msg.sender != p.recipient) revert NotRecipient();
         if (block.timestamp < pausedUntil) revert Paused();
         if (block.timestamp < p.readyAt) revert NotReady();
-        // filed before the latest pause: its clock restarts at the pause, and it matures strictly after the
-        // guardian's next allowed pause, so the guardian can always extend first
-        if (p.filedAt < pauseStart) {
+        // Filed before the latest pause (the same second included: nothing is filed while paused): the clock
+        // restarts at the pause, and the claim matures strictly after the guardian's next allowed pause.
+        if (p.filedAt <= pauseStart) {
             uint256 restart = pauseStart + (p.readyAt - p.filedAt);
             if (nextPauseAt > restart) restart = nextPauseAt;
             if (block.timestamp < restart + MATURITY_MARGIN) revert NotReady();

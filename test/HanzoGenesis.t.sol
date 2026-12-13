@@ -737,13 +737,32 @@ contract HanzoGenesisTest is Test {
     address constant SIGNER_36962 = 0xE5f77c900D3f119C7E4ACcd92c43A3656638d220;
     address constant SIGNER_36964 = 0xC1F3062694FBc2580E86315519262d5d577e6828;
 
-    function test_committedSignersPerNetwork() public view {
-        uint64[2] memory ids = [uint64(36_962), 36_964];
-        address[2] memory want = [SIGNER_36962, SIGNER_36964];
-        for (uint256 c; c < 2; ++c) {
-            string memory sfx = string.concat("-", vm.toString(uint256(ids[c])));
-            string memory ad = vm.readFile(string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
-            assertEq(vm.parseJsonAddress(ad, ".signer"), want[c]);
+    /// The signer of every committed network is pinned here, not read back from the fragment: a consistent change of
+    /// the addresses JSON and the state file fails this test. Values are addresses only (KMS holds the keys).
+    function test_committedSignersPerNetwork() public {
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
+        address[3] memory want = [SIGNER_36962, SIGNER_36963, SIGNER_36964];
+        for (uint256 c; c < 3; ++c) {
+            vm.revertToState(fresh);
+            string memory ad = vm.readFile(_file("addresses", ids[c]));
+            assertEq(vm.parseJsonAddress(ad, ".signer"), want[c], "addresses signer");
+            assertEq(_committed(ids[c]).claim.signer(), want[c], "rebuilt signer");
+            // and the committed state carries the pinned signer in GenesisClaim storage
+            string memory st = vm.readFile(_file("state", ids[c]));
+            string memory key = string.concat(
+                '.["', vm.toLowercase(vm.toString(vm.parseJsonAddress(ad, ".GenesisClaim"))), '"].storage'
+            );
+            string[] memory slots = vm.parseJsonKeys(st, key);
+            bool found;
+            for (uint256 i; i < slots.length; ++i) {
+                if (
+                    vm.parseJsonBytes32(st, string.concat(key, '.["', slots[i], '"]'))
+                        == bytes32(uint256(uint160(want[c])))
+                ) {
+                    found = true;
+                }
+            }
+            assertTrue(found, "state carries the pinned signer");
         }
     }
 
