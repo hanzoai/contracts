@@ -81,9 +81,31 @@ contract HanzoGenesis is Script {
         string memory out = vm.serializeAddress(k, "GovMinter", address(s.minter));
         string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
         vm.writeJson(out, string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
+        vm.writeJson(chainConfig(chainId), string.concat("deployments/hanzo-chain-config", sfx, ".json"));
         vm.dumpState(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
         console2.log("Timelock", address(s.timelock));
         console2.log("SI", address(s.si));
+    }
+
+    /// @notice Writes only the chain-config requirements for a network. This needs no Guardian keys, so mainnet's
+    /// can be committed ahead of its fragment.
+    function runChainConfig(uint64 chainId) external {
+        require(chainId == 36_962 || chainId == 36_963 || chainId == 36_964, "hanzo chain");
+        string memory sfx = chainId == MAINNET ? "" : string.concat("-", vm.toString(uint256(chainId)));
+        vm.writeJson(chainConfig(chainId), string.concat("deployments/hanzo-chain-config", sfx, ".json"));
+    }
+
+    /// @notice The chain-config requirements of this fragment, to be merged into the chain's config: Shanghai and
+    /// Cancun active from genesis (the contracts use PUSH0 and MCOPY) and the ML-DSA precompile at 0x…12202, which
+    /// is not always-on: without `mldsaConfig` it is absent and every Guardian verify reads invalid.
+    function chainConfig(uint64 chainId) public returns (string memory) {
+        string memory m = "mldsa";
+        string memory mldsa = vm.serializeUint(m, "blockTimestamp", 0);
+        string memory k = "chaincfg";
+        vm.serializeUint(k, "chainId", chainId);
+        vm.serializeUint(k, "durangoTimestamp", 0);
+        vm.serializeUint(k, "quasarTimestamp", 0);
+        return vm.serializeString(k, "mldsaConfig", mldsa);
     }
 
     /// @notice The claims root the A-chain attests for a chain: the one leaf keccak256(pad32(claim) || CAP), no proof.

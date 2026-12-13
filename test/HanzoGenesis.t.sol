@@ -523,6 +523,25 @@ contract HanzoGenesisTest is Test {
             assertEq(vm.parseJsonAddress(ad, ".signer"), want[c]);
         }
     }
+
+    // ---- chain-config requirements ------------------------------------------------------------
+
+    /// Every network's chain config must carry Shanghai and Cancun from genesis (PUSH0 and MCOPY) and the ML-DSA
+    /// precompile, which is absent without `mldsaConfig` and makes every Guardian verify read invalid.
+    function test_chainConfigFragmentsCarryTheRequirements() public view {
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
+        for (uint256 c; c < 3; ++c) {
+            string memory sfx = ids[c] == 36_963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
+            string memory f = string.concat("deployments/hanzo-chain-config", sfx, ".json");
+            assertTrue(vm.exists(f), string.concat("missing ", f));
+            string memory j = vm.readFile(f);
+            assertEq(vm.parseJsonUint(j, ".chainId"), ids[c]);
+            assertEq(vm.parseJsonUint(j, ".durangoTimestamp"), 0, "durango");
+            assertEq(vm.parseJsonUint(j, ".quasarTimestamp"), 0, "quasar");
+            assertTrue(vm.keyExistsJson(j, ".mldsaConfig.blockTimestamp"), "mldsaConfig absent");
+            assertEq(vm.parseJsonUint(j, ".mldsaConfig.blockTimestamp"), 0, "mldsa");
+        }
+    }
 }
 
 interface PoAIParamsLike {
