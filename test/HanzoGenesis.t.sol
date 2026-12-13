@@ -7,6 +7,7 @@ import {HanzoGenesis} from "../script/HanzoGenesis.s.sol";
 import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 import {IGovernor} from "@openzeppelin/contracts/governance/IGovernor.sol";
 import {Governor} from "@luxfi/governance/Governor.sol";
+import {Guardian} from "@luxfi/governance/Guardian.sol";
 
 contract HanzoGenesisTest is Test {
     uint64 constant START = 1_789_776_000; // 2026-09-19T00:00:00Z, era 0
@@ -503,6 +504,30 @@ contract HanzoGenesisTest is Test {
             vm.prank(address(t.timelock));
             t.vesi.setWarmup(60 days);
             assertEq(t.vesi.warmup(), 60 days);
+        }
+    }
+
+    /// `requireGuardian` is a deploy-script check that HanzoGenesis does not use: it builds the Guardian directly,
+    /// so the binding is proven here. The committed Guardian is byte-for-byte `new Guardian(keyHashes)` from the
+    /// pinned standard tag, built at the fragment's block-0 timestamp, with the pinned key hashes and the sunset
+    /// exactly genesisTimestamp + 365 days.
+    function test_committedGuardianIsTheKeyBoundGuardianWithTheSunset() public {
+        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
+        for (uint256 c; c < 3; ++c) {
+            vm.revertToState(fresh);
+            string memory ad = vm.readFile(_file("addresses", ids[c]));
+            string memory st = vm.readFile(_file("state", ids[c]));
+            uint256 ts = _ts(ids[c]);
+            bytes32[5] memory keys = _real(ids[c]);
+            vm.warp(ts);
+            Guardian direct = new Guardian(keys);
+            assertEq(direct.SUNSET(), ts + 365 days, "sunset is genesisTimestamp + 365 days");
+            bytes memory committed = vm.parseJsonBytes(
+                st, string.concat('.["', vm.toLowercase(vm.toString(vm.parseJsonAddress(ad, ".Guardian"))), '"].code')
+            );
+            assertEq(keccak256(committed), keccak256(address(direct).code), "committed Guardian code");
+            assertEq(direct.keyHash0(), keys[0]);
+            assertEq(direct.keyHash4(), keys[4]);
         }
     }
 
