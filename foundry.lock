@@ -3,15 +3,15 @@
     "rev": "04ee608913e6c334973649b2b1a2976260647c1b"
   },
   "lib/openzeppelin-contracts": {
-    "rev": "45f032d1bcf1a88b7bc90154d7eef76c87bf9d45"
+    "rev": "5fd1781b1454fd1ef8e722282f86f9293cacf256"
   },
   "lib/openzeppelin-contracts-upgradeable": {
-    "rev": "524c8c98922b00741a2bd84d504885324e848d0f"
+    "rev": "7bf4727aacdbfaa0f36cbd664654d0c9e1dc52bf"
   },
   "lib/solmate": {
     "rev": "89365b880c4f3c786bdd453d4b8e8fe410344a69"
   },
   "lib/standard": {
-    "rev": "09096429094a0dacccbaabfd56e913ad83cef948"
+    "rev": "e0fcdab4ee47d40e69002cb34d13954b23a98d43"
   }
 }

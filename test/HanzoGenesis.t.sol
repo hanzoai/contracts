@@ -2,11 +2,12 @@
 pragma solidity ^0.8.31;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {HanzoGenesis} from "../script/HanzoGenesis.s.sol";
 import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
-import {IGovernor} from "@openzeppelin/contracts/governance/IGovernor.sol";
-import {Governor} from "@luxfi/governance/Governor.sol";
+import {Guardian} from "@luxfi/governance/Guardian.sol";
 
 contract HanzoGenesisTest is Test {
     uint64 constant START = 1_789_776_000; // 2026-09-19T00:00:00Z, era 0
@@ -50,13 +51,54 @@ contract HanzoGenesisTest is Test {
         assertEq(IERC20(address(s.vesi)).totalSupply(), 0, "veSI");
     }
 
-    function test_onlyGovMinterMintsSI() public view {
-        // SI is issued against collateral through GovMinter alone: no premine, no other minter, no pre-grant.
-        assertTrue(s.si.hasRole(s.si.MINTER_ROLE(), address(s.minter)));
-        assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), deployer));
-        assertFalse(s.si.hasRole(s.si.MINTER_ROLE(), address(s.timelock)));
+    /// Every role grant on SI emits `RoleGranted`, so the deploy's log is the whole list of SI role holders.
+    function test_onlyGovMinterMintsSI() public {
+        vm.revertToState(fresh);
+        vm.recordLogs();
+        s = g.deploy(START, 36_963, address(0), address(0));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 minters;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(s.si) || logs[i].topics[0] != IAccessControl.RoleGranted.selector) continue;
+            if (logs[i].topics[1] != s.si.MINTER_ROLE()) continue;
+            assertEq(logs[i].topics[2], bytes32(uint256(uint160(address(s.minter)))), "minter");
+            ++minters;
+        }
+        assertEq(minters, 1, "one MINTER_ROLE holder");
+        assertEq(s.si.totalSupply(), 0);
         assertTrue(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), address(s.timelock)));
         assertFalse(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), deployer));
+    }
+
+    /// The same, read from the files genesis ships: SI's only nonzero words are its name, its symbol and two role
+    /// bits, so it has no supply, no balance and no other holder of any role.
+    function test_committedSIHasNoSupplyAndOneMinter() public view {
+        bytes32[4] memory slots = [
+            bytes32(uint256(3)), // name
+            bytes32(uint256(4)), // symbol
+            _roleSlot(s.si.MINTER_ROLE(), address(s.minter)),
+            _roleSlot(s.si.DEFAULT_ADMIN_ROLE(), address(s.timelock))
+        ];
+        string[3] memory files = ["-36962", "", "-36964"];
+        for (uint256 f; f < 3; ++f) {
+            string memory st = vm.readFile(string.concat("deployments/hanzo-genesis-state", files[f], ".json"));
+            string memory key = string.concat('.["', vm.toLowercase(vm.toString(address(s.si))), '"].storage');
+            string[] memory all = vm.parseJsonKeys(st, key);
+            uint256 set;
+            for (uint256 i; i < all.length; ++i) {
+                if (vm.parseJsonBytes32(st, string.concat(key, '.["', all[i], '"]')) != 0) ++set;
+            }
+            assertEq(set, slots.length, "SI nonzero slots");
+            for (uint256 i; i < slots.length; ++i) {
+                string memory slot = string.concat(key, '.["', vm.toString(slots[i]), '"]');
+                assertEq(vm.parseJsonBytes32(st, slot), vm.load(address(s.si), slots[i]), "SI slot");
+            }
+        }
+    }
+
+    /// @dev `AccessControl._roles` is slot 11 of GovToken.
+    function _roleSlot(bytes32 role, address account) internal pure returns (bytes32) {
+        return keccak256(abi.encode(account, keccak256(abi.encode(role, uint256(11)))));
     }
 
     function test_names() public view {
@@ -91,6 +133,8 @@ contract HanzoGenesisTest is Test {
         assertTrue(s.xsi.hasRole(s.xsi.EMERGENCY_ROLE(), tl));
         assertTrue(s.si.hasRole(s.si.DEFAULT_ADMIN_ROLE(), tl));
         assertTrue(s.minter.hasRole(s.minter.DEFAULT_ADMIN_ROLE(), tl));
+        assertTrue(s.minter.hasRole(s.minter.GOVERNOR_ROLE(), tl));
+        assertEq(s.vesi.timelock(), tl);
         assertEq(s.params.TIMELOCK(), tl);
         assertEq(s.params.GENESIS_START(), START);
         assertEq(s.timelock.getMinDelay(), g.TIMELOCK_DELAY());
@@ -179,17 +223,6 @@ contract HanzoGenesisTest is Test {
         assertEq(t.params.GENESIS_START(), START + 1 days);
     }
 
-    /// The committed state must be what this source builds, or genesis ships stale code.
-    function test_committedStateMatchesBuild() public view {
-        string memory j = vm.readFile("deployments/hanzo-genesis-state.json");
-        address[8] memory a = _all();
-        for (uint256 i; i < a.length; ++i) {
-            string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
-            assertEq(keccak256(vm.parseJsonBytes(j, string.concat(key, ".code"))), keccak256(a[i].code), "code");
-            assertEq(vm.parseJsonUint(j, string.concat(key, ".balance")), 0, "balance");
-        }
-    }
-
     // ---- GenesisClaim in the fragment (GC0 seam) ------------------------------------------
 
     function test_claimDeployedWithChainRootAndCap() public {
@@ -230,13 +263,16 @@ contract HanzoGenesisTest is Test {
         }
     }
 
+    /// The committed state must be what this source builds, or genesis ships stale code or storage.
     function test_committedFragmentsMatchBuildOnEveryChain() public {
         uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], address(0), address(0));
             string memory sfx = ids[c] == 36_963 ? "" : string.concat("-", vm.toString(uint256(ids[c])));
             string memory st = vm.readFile(string.concat("deployments/hanzo-genesis-state", sfx, ".json"));
+            string memory ad = vm.readFile(string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
+            vm.record();
+            HanzoGenesis.Stack memory t = g.deploy(START, ids[c], vm.parseJsonAddress(ad, ".signer"), address(0));
             address[9] memory a = [
                 address(t.timelock),
                 address(t.wai),
@@ -248,11 +284,14 @@ contract HanzoGenesisTest is Test {
                 address(t.minter),
                 address(t.claim)
             ];
-            for (uint256 i; i < 9; ++i) {
-                string memory key = string.concat('.["', vm.toLowercase(vm.toString(a[i])), '"]');
-                assertEq(keccak256(vm.parseJsonBytes(st, string.concat(key, ".code"))), keccak256(a[i].code));
+            string[] memory accounts = vm.parseJsonKeys(st, "$");
+            assertEq(accounts.length, 10, "deployer and nine contracts");
+            for (uint256 i; i < accounts.length; ++i) {
+                assertEq(vm.parseJsonUint(st, string.concat('.["', accounts[i], '"].balance')), 0, "balance");
             }
-            string memory ad = vm.readFile(string.concat("deployments/hanzo-genesis-addresses", sfx, ".json"));
+            for (uint256 i; i < 9; ++i) {
+                _assertCommitted(st, a[i]);
+            }
             assertEq(vm.parseJsonUint(ad, ".chainId"), ids[c]);
             assertEq(vm.parseJsonAddress(ad, ".Governor"), address(t.governor));
             assertEq(vm.parseJsonAddress(ad, ".GenesisClaim"), address(t.claim));
@@ -260,30 +299,70 @@ contract HanzoGenesisTest is Test {
         }
     }
 
-    // ---- first-mover protection (standard v1.15.0: quorum floor + optional guardian) ----------
+    function _assertCommitted(string memory st, address a) internal view {
+        string memory key = string.concat('.["', vm.toLowercase(vm.toString(a)), '"]');
+        assertEq(keccak256(vm.parseJsonBytes(st, string.concat(key, ".code"))), keccak256(a.code), "code");
+        string memory at = string.concat(key, ".storage");
+        string[] memory slots = vm.parseJsonKeys(st, at);
+        for (uint256 i; i < slots.length; ++i) {
+            bytes32 v = vm.parseJsonBytes32(st, string.concat(at, '.["', slots[i], '"]'));
+            assertEq(vm.load(a, vm.parseBytes32(slots[i])), v, "committed slot");
+        }
+        (, bytes32[] memory written) = vm.accesses(a);
+        for (uint256 i; i < written.length; ++i) {
+            bytes32 v = vm.load(a, written[i]);
+            if (v == 0) continue;
+            string memory slot = string.concat(at, '.["', vm.toString(written[i]), '"]');
+            assertEq(vm.parseJsonBytes32(st, slot), v, "built slot");
+        }
+    }
 
-    function test_quorumFloorAboveProposalThreshold() public view {
-        assertEq(s.governor.quorumFloor(), 1_000_000 ether);
-        assertGt(s.governor.quorumFloor(), s.governor.proposalThreshold());
-        assertEq(s.governor.quorum(block.timestamp - 1), 1_000_000 ether, "floor binds while veSI is thin");
+    // ---- first-mover protection (quorum floor ramp, vote warmup, optional guardian) ----------
+
+    function test_quorumFloorCap() public view {
+        assertEq(s.governor.quorumFloorCap(), 100_000 ether);
+        assertEq(s.governor.floorShareBps(), 2000);
+        assertEq(s.governor.proposalThreshold(), 100_000 ether);
     }
 
     function test_noGuardianByDefault() public view {
         assertEq(s.governor.guardian(), address(0));
+        assertEq(s.minter.guardian(), address(0));
         assertFalse(s.governor.guardianActive());
     }
 
-    function test_guardianIsVetoOnlyAndTimeBounded() public {
-        address guardian = makeAddr("guardian");
+    function test_guardianHoldsNoRoleAndItsVetoExpires() public {
         vm.revertToState(fresh);
+        vm.warp(START);
+        address guardian = address(
+            new Guardian(
+                [
+                    bytes32(uint256(1)),
+                    bytes32(uint256(2)),
+                    bytes32(uint256(3)),
+                    bytes32(uint256(4)),
+                    bytes32(uint256(5))
+                ]
+            )
+        );
         HanzoGenesis.Stack memory t = g.deploy(START, 36_963, address(0), guardian);
         assertEq(t.governor.guardian(), guardian);
+        assertEq(t.minter.guardian(), guardian);
         assertEq(t.governor.guardianUntil(), START + 90 days);
         assertTrue(t.governor.guardianActive());
         assertFalse(t.timelock.hasRole(t.timelock.PROPOSER_ROLE(), guardian));
         assertFalse(t.timelock.hasRole(t.timelock.CANCELLER_ROLE(), guardian));
+        assertFalse(t.si.hasRole(t.si.MINTER_ROLE(), guardian));
+        assertFalse(t.minter.hasRole(t.minter.GOVERNOR_ROLE(), guardian));
         vm.warp(START + 90 days);
         assertFalse(t.governor.guardianActive());
+    }
+
+    function test_aGuardianMustBeAGuardian() public {
+        vm.revertToState(fresh);
+        address safe = makeAddr("safe");
+        vm.expectRevert();
+        g.deploy(START, 36_963, address(0), safe);
     }
 
     function test_onlyTheGovernorCancels() public view {
@@ -298,90 +377,45 @@ contract HanzoGenesisTest is Test {
 
     // ---- H3: the genesis DAO can act ---------------------------------------------------------
 
-    function _holder(uint256 i, uint256 amt) internal returns (address h) {
-        h = address(uint160(0xB000 + i));
+    /// An ordinary account deposits WAI day by day up to the mint cap, locks the SI, waits out the warmup and passes
+    /// a proposal that sets the GenesisClaim signer through the Timelock. Every SI is backed by WAI in the minter.
+    function test_daoActsOnSIMintedByDepositAfterWarmup() public {
+        address iam = makeAddr("iam-signer");
+        address h = makeAddr("holder");
+        uint256 amt = 120_000 ether;
         vm.deal(h, amt);
         vm.startPrank(h);
         s.wai.deposit{value: amt}();
         s.wai.approve(address(s.minter), amt);
-        uint256 got = s.minter.depositCollateral(amt); // WAI -> SI, 1:1
-        assertEq(got, amt, "SI issued 1:1 against collateral");
+        for (uint256 day; day < 12; ++day) {
+            if (day != 0) vm.warp(vm.getBlockTimestamp() + 1 days);
+            assertEq(s.minter.depositCollateral(10_000 ether), 10_000 ether, "SI issued 1:1");
+        }
+        assertEq(s.si.totalSupply(), amt);
+        assertEq(s.wai.balanceOf(address(s.minter)), amt);
         s.si.approve(address(s.vesi), amt);
         s.vesi.lock(amt, 208 weeks);
         s.vesi.delegate(h);
-        vm.stopPrank();
-    }
-
-    /// Ordinary accounts mint SI against WAI, lock it, clear the 1,000,000 veSI quorum floor together and pass a
-    /// proposal that sets the GenesisClaim signer through the Timelock. No account was pre-funded in SI.
-    function test_ordinaryAccountsMintLockProposeAndSetSigner() public {
-        address iam = makeAddr("iam-signer");
-        vm.revertToState(fresh);
-        s = g.deploy(START, 36_963, address(0), address(0));
-        assertEq(s.si.totalSupply(), 0);
-        address[] memory hs = new address[](11);
-        for (uint256 i; i < hs.length; ++i) {
-            hs[i] = _holder(i, 120_000 ether);
-        }
-        assertEq(s.si.totalSupply(), 11 * 120_000 ether);
-        vm.warp(block.timestamp + 1);
-        assertGe(s.vesi.getVotes(hs[0]), s.governor.proposalThreshold(), "one holder can propose");
 
         address[] memory t = new address[](1);
         uint256[] memory v = new uint256[](1);
         bytes[] memory c = new bytes[](1);
         t[0] = address(s.claim);
         c[0] = abi.encodeCall(GenesisClaim.setSigner, (iam));
-        vm.prank(hs[0]);
+        assertEq(s.vesi.getVotes(h), 0, "a fresh lock has no votes");
+        vm.expectRevert();
+        s.governor.propose(t, v, c, "set claim signer");
+
+        vm.warp(vm.getBlockTimestamp() + 37 days);
         uint256 id = s.governor.propose(t, v, c, "set claim signer");
-        vm.warp(block.timestamp + s.governor.votingDelay() + 1);
-        for (uint256 i; i < hs.length; ++i) {
-            vm.prank(hs[i]);
-            s.governor.castVote(id, 1);
-        }
-        vm.warp(block.timestamp + s.governor.votingPeriod() + 1);
-        s.governor.queue(t, v, c, keccak256("set claim signer"));
-        vm.warp(block.timestamp + g.TIMELOCK_DELAY() + 1);
-        s.governor.execute(t, v, c, keccak256("set claim signer"));
-        assertEq(s.claim.signer(), iam, "signer set through the Timelock");
-    }
-
-    /// One holder at the proposal threshold cannot carry a proposal alone: the quorum floor binds.
-    function test_oneHolderCannotCarryAProposalAlone() public {
-        address h = _holder(0, 120_000 ether);
-        vm.warp(block.timestamp + 1);
-        address[] memory t = new address[](1);
-        uint256[] memory v = new uint256[](1);
-        bytes[] memory c = new bytes[](1);
-        t[0] = address(s.claim);
-        c[0] = abi.encodeCall(GenesisClaim.setSigner, (h));
-        vm.prank(h);
-        uint256 id = s.governor.propose(t, v, c, "capture");
-        vm.warp(block.timestamp + s.governor.votingDelay() + 1);
-        vm.prank(h);
+        vm.warp(vm.getBlockTimestamp() + s.governor.votingDelay() + 1);
         s.governor.castVote(id, 1);
-        vm.warp(block.timestamp + s.governor.votingPeriod() + 1);
-        assertEq(uint256(s.governor.state(id)), uint256(IGovernor.ProposalState.Defeated));
-    }
-
-    // ---- HG1: the committed state carries the v1.15.x Governor --------------------------------
-
-    /// Reads the Governor's code out of the committed state file, not out of the build.
-    function test_committedGovernorHasTheQuorumFloor() public {
-        string memory st = vm.readFile("deployments/hanzo-genesis-state.json");
-        string memory key = string.concat('.["', vm.toLowercase(vm.toString(address(s.governor))), '"]');
-        address probe = makeAddr("committed-governor");
-        vm.etch(probe, vm.parseJsonBytes(st, string.concat(key, ".code")));
-        Governor gv = Governor(payable(probe));
-        assertEq(gv.quorumFloor(), 1_000_000 ether, "floor in committed code");
-        assertEq(gv.guardian(), address(0));
-        assertFalse(gv.guardianActive());
-        assertEq(gv.MAX_GUARDIAN_TERM(), 180 days);
-    }
-
-    function test_pinnedStandardIsAtLeastV1151() public view {
-        // quorumFloor and veto exist only from v1.15.0; a pin below it would not compile this file
-        assertEq(s.governor.quorumFloor(), g.QUORUM_FLOOR());
+        vm.warp(vm.getBlockTimestamp() + s.governor.votingPeriod() + 1);
+        s.governor.queue(t, v, c, keccak256("set claim signer"));
+        vm.warp(vm.getBlockTimestamp() + g.TIMELOCK_DELAY() + 1);
+        s.governor.execute(t, v, c, keccak256("set claim signer"));
+        vm.stopPrank();
+        assertEq(s.claim.signer(), iam, "signer set through the Timelock");
     }
 
     // ---- per-network signers --------------------------------------------------------------------

@@ -7,6 +7,7 @@ import {IVotes} from "@openzeppelin/contracts/governance/utils/IVotes.sol";
 import {WLUX} from "@luxfi/tokens/WLUX.sol";
 import {GovToken} from "@luxfi/governance/GovToken.sol";
 import {GovMinter} from "@luxfi/governance/GovMinter.sol";
+import {Guardian} from "@luxfi/governance/Guardian.sol";
 import {VeVotes} from "@luxfi/governance/VeVotes.sol";
 import {Governor} from "@luxfi/governance/Governor.sol";
 import {Timelock} from "@luxfi/governance/Timelock.sol";
@@ -16,7 +17,7 @@ import {GenesisClaim} from "../src/genesis/GenesisClaim.sol";
 
 /// @notice The Hanzo governance stack as a genesis fragment (LP-3004 instantiated for $AI):
 ///   WAI (wrapped native AI) -> SI (GovToken) -> xSI (fees) | veSI (votes, locks SI) ->
-///   Governor -> Timelock -> PoAIParams, the SI emission controller (GovMinter) and GenesisClaim.
+///   Governor -> Timelock -> PoAIParams, the SI minter (GovMinter: mints only against deposited WAI) and GenesisClaim.
 /// Every contract is generic and lives in luxfi/standard; this file only names and wires them.
 /// Addresses come from (DEPLOYER, nonce), so they are the same on every machine for a given
 /// (`genesisStart`, `chainId`, `signer`). There is no premine: every supply is zero and no
@@ -37,8 +38,8 @@ contract HanzoGenesis is Script {
     uint32 public constant VOTING_PERIOD = 7 days; //    PROPOSAL
     uint256 public constant PROPOSAL_THRESHOLD = 100_000 ether; // PROPOSAL (veSI votes)
     uint256 public constant QUORUM_PERCENT = 4; //       PROPOSAL
-    uint256 public constant QUORUM_FLOOR = 1_000_000 ether; // standard lane's genesis parameter: binds while veSI is thin
-    uint256 public constant GUARDIAN_TERM = 90 days; //  PROPOSAL (veto only, at most 180 days, used only if a guardian is given)
+    uint256 public constant QUORUM_FLOOR = 100_000 ether; // HIP-1480: cap of the floor min(cap, 20% of veSI)
+    uint256 public constant GUARDIAN_TERM = 90 days; //  PROPOSAL (Governor veto term, only if a guardian is given)
 
     struct Stack {
         Timelock timelock;
@@ -83,8 +84,8 @@ contract HanzoGenesis is Script {
 
     /// @notice Deploys and wires the stack from DEPLOYER at nonce 0, then hands every role away.
     /// `signer` is the KMS-held IAM attestation key (zero: claims stay closed until the DAO sets it);
-    /// `guardian` is the owner-provided veto-only multisig (zero: none; the quorum floor alone then guards
-    /// the first-mover window). GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
+    /// `guardian` is a live standard `Guardian` (3-of-5 ML-DSA) that may veto a proposal and pause SI minting
+    /// (zero: none). GenesisClaim sits at nonce 8; its CAP is pulled once from the PoAI precompile by `fund`.
     function deploy(
         uint64 genesisStart,
         uint64 chainId,
@@ -97,6 +98,7 @@ contract HanzoGenesis is Script {
         require(chainId == 36_962 || chainId == 36_963 || chainId == 36_964, "hanzo chain");
         vm.chainId(chainId);
         vm.warp(genesisStart);
+        require(guardian == address(0) || Guardian(guardian).active(), "guardian");
         vm.startPrank(DEPLOYER);
         vm.setNonce(DEPLOYER, 0);
 
@@ -120,8 +122,7 @@ contract HanzoGenesis is Script {
             guardian == address(0) ? 0 : GUARDIAN_TERM
         ); //                                                                                         nonce 5
         s.params = new PoAIParams(address(s.timelock), genesisStart); //                              nonce 6
-        s.minter =
-            new GovMinter(address(s.si), address(s.wai), address(s.timelock), address(s.timelock), address(s.timelock)); //                                                                                         nonce 7
+        s.minter = new GovMinter(address(s.si), address(s.wai), address(s.timelock), address(s.timelock), guardian); // nonce 7
         {
             string memory j = vm.readFile("deployments/genesis-claim-roots.json");
             bytes32 root = vm.parseJsonBytes32(j, string.concat(".chains.", vm.toString(uint256(chainId)), ".root"));
@@ -129,8 +130,11 @@ contract HanzoGenesis is Script {
             s.claim = new GenesisClaim(root, address(s.timelock), signer, cap); //   nonce 8
         }
 
-        // SI is issued against collateral through GovMinter, so the minter holds MINTER_ROLE from genesis;
-        // otherwise no SI exists, no veSI, no proposal, and the DAO could never act. The role admin is the Timelock.
+        // Every call comes after the last CREATE: `forge script` spends a DEPLOYER nonce on each, `forge test` does not.
+        s.vesi.bindTimelock(address(s.timelock)); // the only caller that may raise the vote warmup
+
+        // GovMinter is the only minter at genesis; without it no SI exists, no veSI, no proposal, and the DAO could
+        // never act. The role admin is the Timelock: a `Bond` for other collateral gets the role by proposal.
         s.si.grantRole(s.si.MINTER_ROLE(), address(s.minter));
         s.si.grantRole(s.si.DEFAULT_ADMIN_ROLE(), address(s.timelock));
         s.si.renounceRole(s.si.DEFAULT_ADMIN_ROLE(), DEPLOYER);
@@ -144,12 +148,12 @@ contract HanzoGenesis is Script {
         s.xsi.renounceRole(s.xsi.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         s.timelock.renounceRole(s.timelock.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         vm.stopPrank();
-        require(s.governor.quorumFloor() > 0, "quorum floor");
+        require(s.governor.quorumFloorCap() == QUORUM_FLOOR, "quorum floor");
         require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), DEPLOYER), "standing canceller");
         if (guardian != address(0)) {
             require(!s.timelock.hasRole(s.timelock.PROPOSER_ROLE(), guardian), "guardian role");
             require(!s.timelock.hasRole(s.timelock.CANCELLER_ROLE(), guardian), "guardian role");
         }
-        // Every supply is zero at genesis: SI exists only as a deposit of WAI into GovMinter.
+        require(s.si.totalSupply() == 0, "SI premine");
     }
 }
