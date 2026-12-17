@@ -7,9 +7,10 @@ only org-specific wiring, parameters and deploy state live here. No contract sou
 Chains: mainnet 36963, testnet 36962, devnet 36964 (network id = chain id).
 
 ## Layout
-- `src/genesis/GenesisClaim.sol` - Merkle replay claim, IAM EIP-712 attestation (`specs/genesis-claim.md`)
 - `src/identity-registry/HanzoRegistry.sol`, `src/AIFaucet.sol` - identity (UUPS) and testnet faucet, priced in WAI
-- `script/HanzoGenesis.s.sol` - genesis stack: Timelock, WAI, SI, xSI, veSI, Governor, PoAIParams, AI minter
+- `script/HanzoGenesis.s.sol` - genesis stack: Timelock, WAI, SI, xSI, veSI, Governor, PoAIParams, AI minter, Guardian (nonce 8), plus the treasury Safe (luxfi/genesis predeploy pattern, `deployments/safe-predeploys.json`) holding the 81,314 AI replay emission
+- `script/SafeMigrate.s.sol` - plan (no broadcast) to add owners and raise the threshold on the treasury Safe
+- `script/verify_ledger.py` - recomputes the ledger root and totals from the private claims file and checks every fragment; published values in `deployments/genesis-ledger.json` (no per-key rows)
 - `script/DeployBridged.s.sol` - bridged LUX, LUSD, ETH, BTC from standard's `LRC20B`
 - `script/DeployDEX.s.sol`, `script/ListPool.s.sol` - V3 factory (DAO-owned), one pool per call
 - `script/DeployIdentity.s.sol` - registry + faucet (env `WAI`)
@@ -18,7 +19,7 @@ Chains: mainnet 36963, testnet 36962, devnet 36964 (network id = chain id).
 
 ## Decisions encoded (owner, 2026-12-12)
 AI: 1T hard cap, 100% fair-mined via PoAI, no premine, no DAO allocation, no ICO. Emission params live in
-`PoAIParams` (standard), DAO-set by Timelock only. Genesis addresses are CREATE(`0x...A100`, nonce 0..7), identical
+`PoAIParams` (standard), DAO-set by Timelock only. Genesis addresses are CREATE(`0x...A100`, nonce 0..8; Guardian last), identical
 for any genesisStart. SI has no premine (minter role is a DAO grant). Fee burn only, never emission burn.
 
 ## Pin
