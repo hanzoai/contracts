@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
-      - '.github/workflows/audit.yml'
+      - '.hanzo/workflows/audit.yml'
   pull_request:
     branches: [main]
     paths:
