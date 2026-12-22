@@ -58,15 +58,24 @@ contract HanzoGenesis is Script {
     /// devnet, testnet and mainnet-rehearsal fragments use it; the mainnet launch fragment still waits for the
     /// coordinator's confirmation at fire time and may use this or a later value, passed explicitly.
     uint64 public constant STAGED_TIMESTAMP = 1_797_120_000;
-    /// @notice Sole owner of the Hanzo treasury Safe (threshold 1). Genesis state names it; nothing ever transacts here.
-    address public constant SAFE_OWNER = 0x9011E888251AB053B7bD1cdB598Db4f9DEd94714;
+    /// @notice Sole owner of the mainnet treasury Safe (threshold 1). Genesis state names it; nothing ever transacts
+    /// here. The test networks (36962 testnet, 36964 devnet) take their own owner as a required input: a fresh key
+    /// held in KMS, never this one, and `_build` refuses this address there.
+    address public constant SAFE_OWNER_MAINNET = 0x9011E888251AB053B7bD1cdB598Db4f9DEd94714;
     /// @notice Salt nonce of the treasury Safe's CREATE2 proxy, as luxfi/genesis does for dao.safe.v1 and z.safe.v1.
     uint256 public constant SAFE_SALT_NONCE = uint256(keccak256("hanzo.safe.v1"));
     /// @notice The replay ledger's whole emission (user 64,353.8 AI + provider line 16,960.2 AI), credited to the Safe.
     uint256 public constant REPLAY_TOTAL = 81_314 ether;
+    /// @notice Faucet balance on the test networks only (testnet 36962, devnet 36964), funded from their own genesis
+    /// test allocation, separate from the replay credit. Mainnet has no faucet (fair launch).
+    uint256 public constant FAUCET_ALLOCATION = 10_000 ether;
     /// @notice The supply ceiling the genesis total counts against.
     uint256 public constant MAX_SUPPLY = 1_000_000_000_000 ether;
     uint256 public constant GUARDIAN_TERM = 365 days; // owner decision (the Guardian's own sunset is 365 days from its deployment)
+
+    /// @notice Emitted by the build's own assertions, so a test can prove each one ran.
+    event OneClockChecked(uint64 genesisTimestamp);
+    event SupplyChecked(uint256 total);
 
     struct Stack {
         Timelock timelock;
@@ -78,37 +87,27 @@ contract HanzoGenesis is Script {
         PoAIParams params;
         GovMinter minter;
         address safe; // the treasury Safe proxy
+        address faucet; // test networks only; zero on mainnet
         Guardian guardian; // zero unless five ML-DSA key hashes were given
     }
 
     /// @param genesisStart era-0 start of the PoAI emission schedule.
     /// @param genesisTimestamp timestamp of block 0. The Guardian sunset and the Governor's guardian term run
     /// 365 days from it; it is a launch decision, never a constant, and zero is refused.
+    /// @param safeOwner_ sole owner of the treasury Safe: SAFE_OWNER_MAINNET on mainnet, a fresh key on a test network.
+    /// @param faucet_ the faucet account on a test network (zero on mainnet).
     function run(
         uint64 genesisStart,
         uint64 genesisTimestamp,
         uint64 chainId,
+        address safeOwner_,
+        address faucet_,
         bytes32[5] calldata guardianKeyHashes
     )
         external
     {
-        Stack memory s = deploy(genesisStart, genesisTimestamp, chainId, guardianKeyHashes);
-        string memory sfx = string.concat("-", vm.toString(uint256(chainId)));
-        _emit(s, genesisStart, genesisTimestamp, chainId, "deployments/", sfx);
-    }
-
-    /// @notice A mainnet rehearsal fragment, written under `deployments/rehearsal/` so it can never be mistaken for,
-    /// or overwrite, the launch fragment. Any nonzero timestamp is accepted here (the staged value, or the placeholder).
-    function rehearseMainnet(
-        uint64 genesisStart,
-        uint64 genesisTimestamp,
-        bytes32[5] calldata guardianKeyHashes
-    )
-        external
-    {
-        Stack memory s = rehearsal(genesisStart, genesisTimestamp, MAINNET, guardianKeyHashes);
-        vm.createDir("deployments/rehearsal", true);
-        _emit(s, genesisStart, genesisTimestamp, MAINNET, "deployments/rehearsal/", "-36963");
+        Stack memory s = deploy(genesisStart, genesisTimestamp, chainId, safeOwner_, faucet_, guardianKeyHashes);
+        _emit(s, genesisStart, genesisTimestamp, chainId, safeOwner_);
     }
 
     function _emit(
@@ -116,11 +115,12 @@ contract HanzoGenesis is Script {
         uint64 genesisStart,
         uint64 genesisTimestamp,
         uint64 chainId,
-        string memory dir,
-        string memory sfx
+        address safeOwner_
     )
         internal
     {
+        string memory sfx = string.concat("-", vm.toString(uint256(chainId)));
+        string memory dir = "deployments/";
         bool placeholder = genesisTimestamp == REHEARSAL_TIMESTAMP;
         if (placeholder) console2.log("REHEARSAL: placeholder genesis timestamp, not for launch", genesisTimestamp);
         string memory k = "addrs";
@@ -145,13 +145,15 @@ contract HanzoGenesis is Script {
         vm.serializeAddress(k, "Governor", address(s.governor));
         vm.serializeAddress(k, "PoAIParams", address(s.params));
         vm.serializeAddress(k, "Safe", s.safe);
-        vm.serializeAddress(k, "SafeOwner", SAFE_OWNER);
+        vm.serializeAddress(k, "SafeOwner", safeOwner_);
         vm.serializeUint(k, "SafeThreshold", 1);
         vm.serializeUint(k, "SafeBalanceWei", REPLAY_TOTAL);
+        vm.serializeAddress(k, "Faucet", s.faucet);
+        vm.serializeUint(k, "FaucetBalanceWei", s.faucet == address(0) ? 0 : FAUCET_ALLOCATION);
         vm.serializeAddress(k, "SafeL2Singleton", _predeploy("safeL2Singleton").addr);
         vm.serializeAddress(k, "SafeProxyFactory", _predeploy("safeProxyFactory").addr);
         vm.serializeAddress(k, "SafeFallbackHandler", _predeploy("safeFallbackHandler").addr);
-        vm.serializeAddress(k, "Create2Deployer", _predeploy("create2Deployer").addr);
+        vm.serializeAddress(k, "SafeSingletonFactory", _predeploy("safeSingletonFactory").addr);
         vm.serializeAddress(k, "Guardian", address(s.guardian));
         vm.serializeString(
             k,
@@ -200,6 +202,8 @@ contract HanzoGenesis is Script {
         uint64 genesisStart,
         uint64 genesisTimestamp,
         uint64 chainId,
+        address safeOwner_,
+        address faucet_,
         bytes32[5] memory guardianKeyHashes
     )
         public
@@ -208,39 +212,33 @@ contract HanzoGenesis is Script {
         require(
             chainId != MAINNET || genesisTimestamp != REHEARSAL_TIMESTAMP, "mainnet refuses the rehearsal timestamp"
         );
-        return _build(genesisStart, genesisTimestamp, chainId, guardianKeyHashes);
-    }
-
-    /// @notice The rehearsal stack of a network at a given timestamp, any chain (mainnet included). Read by tests of
-    /// the committed rehearsal fragments; `run` and `deploy` never accept the placeholder on mainnet.
-    function rehearsal(
-        uint64 genesisStart,
-        uint64 genesisTimestamp,
-        uint64 chainId,
-        bytes32[5] memory guardianKeyHashes
-    )
-        public
-        returns (Stack memory)
-    {
-        return _build(genesisStart, genesisTimestamp, chainId, guardianKeyHashes);
+        if (chainId == MAINNET) {
+            require(safeOwner_ == SAFE_OWNER_MAINNET, "mainnet Safe owner");
+            require(faucet_ == address(0), "no faucet on mainnet");
+        } else {
+            require(
+                safeOwner_ != address(0) && safeOwner_ != SAFE_OWNER_MAINNET, "test network needs its own Safe owner"
+            );
+            require(faucet_ != address(0) && faucet_ != safeOwner_, "test network needs a faucet account");
+        }
+        return _build(genesisStart, genesisTimestamp, chainId, safeOwner_, faucet_, guardianKeyHashes);
     }
 
     struct Predeploy {
         address addr;
-        bytes code;
+        bytes32 codehash;
     }
 
     function _predeploy(string memory name) internal view returns (Predeploy memory p) {
         string memory j = vm.readFile("deployments/safe-predeploys.json");
         p.addr = vm.parseJsonAddress(j, string.concat(".", name, ".address"));
-        p.code = vm.parseJsonBytes(j, string.concat(".", name, ".code"));
-        require(keccak256(p.code) == vm.parseJsonBytes32(j, string.concat(".", name, ".codehash")), "predeploy hash");
+        p.codehash = vm.parseJsonBytes32(j, string.concat(".", name, ".codehash"));
     }
 
-    /// @notice The Safe proxy creation initializer: owner SAFE_OWNER, threshold 1, the compatibility handler.
-    function safeInitializer(address fallbackHandler) public pure returns (bytes memory) {
+    /// @notice The Safe proxy creation initializer: `owner`, threshold 1, the compatibility handler.
+    function safeInitializer(address owner, address fallbackHandler) public pure returns (bytes memory) {
         address[] memory owners = new address[](1);
-        owners[0] = SAFE_OWNER;
+        owners[0] = owner;
         return abi.encodeWithSignature(
             "setup(address[],uint256,address,bytes,address,address,uint256,address)",
             owners,
@@ -254,32 +252,40 @@ contract HanzoGenesis is Script {
         );
     }
 
-    /// @dev The luxfi/genesis treasury pattern: the Arachnid deployer, the SafeL2 v1.5.0 singleton, the proxy factory
-    /// and the compatibility handler are predeployed with their code (nonce 1), the singleton locked by threshold 1,
-    /// and the proxy is created through the factory's own createProxyWithNonce, so its address is reproducible
-    /// on-chain. It takes no CREATE nonce from DEPLOYER and holds the whole replay emission as a native balance.
-    function _installSafe() internal returns (address safe) {
-        Predeploy memory d = _predeploy("create2Deployer");
+    /// @dev The Safe Singleton Factory (the deterministic deployer Safe's canonical v1.5.0 addresses come from) is
+    /// predeployed; the released v1.5.0 SafeL2 singleton, SafeProxyFactory and CompatibilityFallbackHandler are then
+    /// created through it with salt 0, exactly as on a live chain, so each lands at its canonical address with its
+    /// canonical code hash and the singleton's own constructor locks it (threshold 1). The treasury proxy is created
+    /// through the factory's createProxyWithNonce, so its address is reproducible on-chain. None of this takes a
+    /// CREATE nonce from DEPLOYER.
+    function _installSafe(address owner) internal returns (address safe) {
+        string memory j = vm.readFile("deployments/safe-predeploys.json");
+        Predeploy memory d = _predeploy("safeSingletonFactory");
+        bytes memory runtime = vm.parseJsonBytes(j, ".safeSingletonFactory.code");
+        require(keccak256(runtime) == d.codehash, "singleton factory code");
+        vm.etch(d.addr, runtime);
+        vm.setNonce(d.addr, 1);
+        string[3] memory names = ["safeL2Singleton", "safeProxyFactory", "safeFallbackHandler"];
+        for (uint256 i; i < 3; ++i) {
+            Predeploy memory p = _predeploy(names[i]);
+            bytes memory initcode = vm.parseJsonBytes(j, string.concat(".", names[i], ".initcode"));
+            (bool ok, bytes memory ret) = d.addr.call(abi.encodePacked(bytes32(0), initcode));
+            require(ok && ret.length == 20 && address(bytes20(ret)) == p.addr, "canonical address");
+            require(p.addr.codehash == p.codehash, "canonical code hash");
+        }
         Predeploy memory sg = _predeploy("safeL2Singleton");
         Predeploy memory f = _predeploy("safeProxyFactory");
         Predeploy memory h = _predeploy("safeFallbackHandler");
-        Predeploy[4] memory all = [d, sg, f, h];
-        for (uint256 i; i < 4; ++i) {
-            vm.etch(all[i].addr, all[i].code);
-            if (all[i].addr != f.addr) vm.setNonce(all[i].addr, 1); // the factory's CREATE2 below takes it to 1
-        }
-        vm.store(sg.addr, bytes32(uint256(4)), bytes32(uint256(1))); // threshold 1 locks the singleton itself
-        safe = ISafeProxyFactory(f.addr).createProxyWithNonce(sg.addr, safeInitializer(h.addr), SAFE_SALT_NONCE);
-        require(vm.getNonce(f.addr) == 1, "factory nonce");
-        vm.setNonce(safe, 1);
+        safe = ISafeProxyFactory(f.addr).createProxyWithNonce(sg.addr, safeInitializer(owner, h.addr), SAFE_SALT_NONCE);
         vm.deal(safe, REPLAY_TOTAL);
     }
 
-    /// @notice Genesis supply: every token supply is zero and the only native balance is the replay emission in the
-    /// treasury Safe, within the supply ceiling. Native balances are summed over every account the fragment names.
-    function assertSupply(Stack memory s) public view {
+    /// @notice Genesis supply: every token supply is zero and the native balances are the replay emission in the
+    /// treasury Safe plus, on a test network only, the faucet allocation, within the supply ceiling. Mainnet is
+    /// exactly REPLAY_TOTAL. Native balances are summed over every account the fragment names.
+    function assertSupply(Stack memory s) public {
         require(s.wai.totalSupply() == 0 && s.si.totalSupply() == 0, "token supply");
-        address[11] memory held = [
+        address[12] memory held = [
             DEPLOYER,
             address(s.timelock),
             address(s.wai),
@@ -290,22 +296,25 @@ contract HanzoGenesis is Script {
             address(s.params),
             address(s.minter),
             address(s.guardian),
-            s.safe
+            s.safe,
+            s.faucet
         ];
         uint256 total;
         for (uint256 i; i < held.length; ++i) {
             total += held[i].balance;
         }
-        // the Safe is installed after the stack; before that the sum must be zero
-        require(total == (s.safe == address(0) ? 0 : REPLAY_TOTAL), "genesis supply");
+        uint256 want = s.safe == address(0) ? 0 : REPLAY_TOTAL;
+        if (s.faucet != address(0)) want += FAUCET_ALLOCATION;
+        require(total == want, "genesis supply");
         require(total <= MAX_SUPPLY, "supply cap");
         if (s.safe != address(0)) require(s.safe.balance == REPLAY_TOTAL, "safe balance");
+        emit SupplyChecked(total);
     }
 
     /// @dev Everything keyed to block 0 derives from the one timestamp: the Governor's quorum-numerator, cap and
     /// share checkpoints (slots 0xa, 0xd, 0xe; entry 0 packs value << 48 | clock key) and the Guardian sunset.
     /// A checkpoint keyed to any other time zeroes quorum, so a mismatch is refused here.
-    function assertOneClock(Stack memory s, uint64 genesisTimestamp, bool hasGuardian) public view {
+    function assertOneClock(Stack memory s, uint64 genesisTimestamp, bool hasGuardian) public {
         require(block.timestamp == genesisTimestamp, "clock");
         uint256[3] memory slots = [uint256(0xa), 0xd, 0xe];
         for (uint256 i; i < 3; ++i) {
@@ -314,12 +323,15 @@ contract HanzoGenesis is Script {
             require(entry & ((1 << 48) - 1) == genesisTimestamp, "checkpoint key");
         }
         if (hasGuardian) require(s.guardian.SUNSET() == uint256(genesisTimestamp) + GUARDIAN_TERM, "sunset");
+        emit OneClockChecked(genesisTimestamp);
     }
 
     function _build(
         uint64 genesisStart,
         uint64 genesisTimestamp,
         uint64 chainId,
+        address safeOwner_,
+        address faucet_,
         bytes32[5] memory guardianKeyHashes
     )
         internal
@@ -416,7 +428,11 @@ contract HanzoGenesis is Script {
         s.xsi.renounceRole(s.xsi.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         s.timelock.renounceRole(s.timelock.DEFAULT_ADMIN_ROLE(), DEPLOYER);
         vm.stopPrank();
-        s.safe = _installSafe();
+        s.safe = _installSafe(safeOwner_);
+        if (faucet_ != address(0)) {
+            s.faucet = faucet_;
+            vm.deal(faucet_, FAUCET_ALLOCATION);
+        }
         assertSupply(s);
         require(s.governor.quorumFloorCap() == QUORUM_FLOOR, "quorum floor cap");
         require(s.governor.floorShareBps() == 2000, "quorum floor share");
