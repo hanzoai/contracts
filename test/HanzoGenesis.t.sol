@@ -21,7 +21,7 @@ contract HanzoGenesisTest is Test {
         deployer = g.DEPLOYER();
         clk = START;
         fresh = vm.snapshotState();
-        s = g.deploy(START, START, 36_962, _none()); // testnet: mainnet refuses to generate without the Guardian keys
+        s = _deploy(START, START, 36_962, _none()); // testnet: mainnet refuses to generate without the Guardian keys
     }
 
     uint256 clk; // time lives in storage: via_ir would re-read a cached block.timestamp after a warp
@@ -50,24 +50,32 @@ contract HanzoGenesisTest is Test {
     }
 
     /// Committed fragment of a network. Mainnet's is a rehearsal under deployments/rehearsal/ until launch.
+    address constant MAINNET_OWNER = 0x9011E888251AB053B7bD1cdB598Db4f9DEd94714;
+    address constant TEST_OWNER = address(0x7e57000000000000000000000000000000000001); // in-memory only, never committed
+    address constant TEST_FAUCET = address(0x7e57000000000000000000000000000000000002); // in-memory only, never committed
+
+    /// Mainnet takes its fixed owner and no faucet; a test network takes its own owner and a faucet account.
+    function _deploy(
+        uint64 start,
+        uint64 ts,
+        uint64 chainId,
+        bytes32[5] memory keys
+    )
+        internal
+        returns (HanzoGenesis.Stack memory)
+    {
+        return chainId == 36_963
+            ? g.deploy(start, ts, chainId, MAINNET_OWNER, address(0), keys)
+            : g.deploy(start, ts, chainId, TEST_OWNER, TEST_FAUCET, keys);
+    }
+
     function _file(string memory kind, uint64 chainId) internal pure returns (string memory) {
-        return string.concat(
-            chainId == 36_963 ? "deployments/rehearsal/" : "deployments/",
-            "hanzo-genesis-",
-            kind,
-            "-",
-            vm.toString(uint256(chainId)),
-            ".json"
-        );
+        return string.concat("deployments/", "hanzo-genesis-", kind, "-", vm.toString(uint256(chainId)), ".json");
     }
 
     /// Rebuild a committed fragment from source with the timestamp and keys it was generated with.
     function _committed(uint64 chainId) internal returns (HanzoGenesis.Stack memory) {
-        uint64 ts = _ts(chainId);
-        // the mainnet fragment committed before launch is a rehearsal, built through the rehearsal entry
-        return chainId == 36_963
-            ? g.rehearsal(START, ts, chainId, _real(chainId))
-            : g.deploy(START, ts, chainId, _real(chainId));
+        return _deploy(START, _ts(chainId), chainId, _real(chainId));
     }
 
     /// The block-0 timestamp a committed fragment was built with.
@@ -196,7 +204,7 @@ contract HanzoGenesisTest is Test {
     // ---- deployment address determinism ---------------------------------------------------
 
     function test_addressesMatchCommittedJson() public view {
-        string memory j = vm.readFile("deployments/hanzo-genesis-addresses-36962.json");
+        string memory j = vm.readFile("deployments/hanzo-genesis-addresses-36963.json");
         assertEq(vm.parseJsonUint(j, ".genesisStart"), START);
         assertEq(vm.parseJsonAddress(j, ".deployer"), deployer);
         assertEq(vm.parseJsonAddress(j, ".Timelock"), address(s.timelock));
@@ -219,7 +227,7 @@ contract HanzoGenesisTest is Test {
     function test_addressesIndependentOfGenesisStart() public {
         address[8] memory first = _all();
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START + 1 days, START + 1 days, 36_962, _none());
+        HanzoGenesis.Stack memory t = _deploy(START + 1 days, START + 1 days, 36_962, _none());
         address[8] memory second = [
             address(t.timelock),
             address(t.wai),
@@ -238,8 +246,8 @@ contract HanzoGenesisTest is Test {
 
     /// The committed state must be what this source builds, or genesis ships stale code.
     function test_committedStateMatchesBuild() public {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
+        uint64[1] memory ids = [uint64(36_963)];
+        for (uint256 c; c < ids.length; ++c) {
             vm.revertToState(fresh);
             HanzoGenesis.Stack memory t = _committed(ids[c]);
             _assertStateIdentical(ids[c], t);
@@ -307,7 +315,7 @@ contract HanzoGenesisTest is Test {
             address(t.minter),
             address(t.guardian),
             t.safe,
-            _predeployAddr("create2Deployer"),
+            _predeployAddr("safeSingletonFactory"),
             _predeployAddr("safeL2Singleton"),
             _predeployAddr("safeProxyFactory"),
             _predeployAddr("safeFallbackHandler")
@@ -317,8 +325,8 @@ contract HanzoGenesisTest is Test {
     /// No committed account carries a solc metadata tail (CBOR keys "ipfs" or "solc"): the tail hashes source
     /// paths, so it would make the code depend on where the repo was checked out.
     function test_committedCodeHasNoMetadataTail() public view {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 f; f < 3; ++f) {
+        uint64[1] memory ids = [uint64(36_963)];
+        for (uint256 f; f < ids.length; ++f) {
             string memory j = vm.readFile(_file("state", ids[f]));
             string[] memory accts = vm.parseJsonKeys(j, "$");
             assertEq(accts.length, 15, "deployer + eight contracts + guardian + the Safe set");
@@ -336,7 +344,7 @@ contract HanzoGenesisTest is Test {
     }
 
     function _isVendoredSafe(address a) internal view returns (bool) {
-        return a == _predeployAddr("create2Deployer") || a == _predeployAddr("safeL2Singleton")
+        return a == _predeployAddr("safeSingletonFactory") || a == _predeployAddr("safeL2Singleton")
             || a == _predeployAddr("safeProxyFactory") || a == _predeployAddr("safeFallbackHandler");
     }
 
@@ -355,15 +363,15 @@ contract HanzoGenesisTest is Test {
         uint64[2] memory ids = [uint64(36_963), 36_964];
         for (uint256 c; c < 2; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, START, ids[c], _gk(ids[c]));
+            HanzoGenesis.Stack memory t = _deploy(START, START, ids[c], _gk(ids[c]));
             assertEq(address(t.si), first[2]);
             assertEq(address(t.governor), first[5]);
         }
     }
 
     function test_committedFragmentsMatchBuild() public {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
+        uint64[1] memory ids = [uint64(36_963)];
+        for (uint256 c; c < ids.length; ++c) {
             vm.revertToState(fresh);
             HanzoGenesis.Stack memory t = _committed(ids[c]);
             string memory ad = vm.readFile(_file("addresses", ids[c]));
@@ -404,7 +412,7 @@ contract HanzoGenesisTest is Test {
     function test_sunsetFollowsTheGenesisTimestampNotEra0() public {
         vm.revertToState(fresh);
         uint64 ts = START + 90 days;
-        HanzoGenesis.Stack memory t = g.deploy(START, ts, 36_963, _keys());
+        HanzoGenesis.Stack memory t = _deploy(START, ts, 36_963, _keys());
         assertEq(t.guardian.SUNSET(), uint256(ts) + 365 days);
         assertEq(t.governor.guardianUntil(), uint256(ts) + 365 days);
         assertEq(t.params.GENESIS_START(), START);
@@ -416,9 +424,9 @@ contract HanzoGenesisTest is Test {
         assertTrue(g.REHEARSAL_TIMESTAMP() != START, "placeholder differs from era 0");
         uint64 ts = g.REHEARSAL_TIMESTAMP();
         vm.expectRevert("mainnet refuses the rehearsal timestamp");
-        g.deploy(START, ts, 36_963, _keys());
+        _deploy(START, ts, 36_963, _keys());
         // testnet and devnet may rehearse
-        g.deploy(START, ts, 36_962, _none());
+        _deploy(START, ts, 36_962, _none());
     }
 
     /// The staged block-0 value is accepted as an argument on every chain, and is not the placeholder.
@@ -429,7 +437,7 @@ contract HanzoGenesisTest is Test {
         uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
         for (uint256 c; c < 3; ++c) {
             vm.revertToState(fresh);
-            HanzoGenesis.Stack memory t = g.deploy(START, ts, ids[c], _real(ids[c]));
+            HanzoGenesis.Stack memory t = _deploy(START, ts, ids[c], _real(ids[c]));
             assertEq(t.guardian.SUNSET(), uint256(ts) + 365 days);
             assertEq(t.governor.guardianUntil(), uint256(ts) + 365 days);
         }
@@ -438,7 +446,7 @@ contract HanzoGenesisTest is Test {
     function test_zeroGenesisTimestampIsRefused() public {
         vm.revertToState(fresh);
         vm.expectRevert("genesis timestamp");
-        g.deploy(START, 0, 36_963, _keys());
+        _deploy(START, 0, 36_963, _keys());
     }
 
     function test_mainnetRefusesFewerThanFiveOrRepeatedKeys() public {
@@ -446,28 +454,36 @@ contract HanzoGenesisTest is Test {
         bytes32[5] memory k = _keys();
         k[4] = bytes32(0);
         vm.expectRevert("guardian keys: all or none");
-        g.deploy(START, START, 36_963, k);
+        _deploy(START, START, 36_963, k);
         k = _keys();
         k[3] = k[1];
         vm.expectRevert("guardian keys: distinct");
-        g.deploy(START, START, 36_963, k);
+        _deploy(START, START, 36_963, k);
         vm.expectRevert("mainnet requires the guardian keys");
-        g.deploy(START, START, 36_963, _none());
+        _deploy(START, START, 36_963, _none());
     }
 
-    /// One naming rule for every network, and no launch fragment before a real block-0 timestamp exists.
-    function test_noLaunchFragmentBeforeLaunch() public view {
-        assertFalse(vm.exists("deployments/hanzo-genesis-state-36963.json"), "launch state");
-        assertFalse(vm.exists("deployments/hanzo-genesis-addresses-36963.json"), "launch addresses");
+    /// One naming rule for every network. The mainnet launch fragment is committed at the block-0 timestamp;
+    /// the test networks' fragments are not committed until their Safe owner and faucet exist.
+    function test_committedSetIsTheMainnetLaunchFragmentOnly() public view {
+        assertTrue(vm.exists("deployments/hanzo-genesis-state-36963.json"), "launch state");
+        assertTrue(vm.exists("deployments/hanzo-genesis-addresses-36963.json"), "launch addresses");
+        assertFalse(vm.exists("deployments/rehearsal"), "no rehearsal directory");
+        for (uint256 i; i < 2; ++i) {
+            string memory n = i == 0 ? "36962" : "36964";
+            assertFalse(vm.exists(string.concat("deployments/hanzo-genesis-state-", n, ".json")), "test state");
+            assertFalse(vm.exists(string.concat("deployments/hanzo-genesis-addresses-", n, ".json")), "test addresses");
+        }
         assertFalse(vm.exists("deployments/hanzo-genesis-state.json"), "unsuffixed state");
         assertFalse(vm.exists("deployments/hanzo-chain-config.json"), "unsuffixed config");
+        assertEq(_ts(36_963), 1_797_120_000, "the mainnet block-0 timestamp");
     }
 
     /// The committed veSI carries its 30-day vote warmup and the bound Timelock in storage (slots 11 and 12), so
     /// `setWarmup` is usable by the DAO from block 0; the rebuild equals the file slot by slot (see the state test).
     function test_committedVeSIHasWarmupAndBoundTimelock() public {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
+        uint64[1] memory ids = [uint64(36_963)];
+        for (uint256 c; c < ids.length; ++c) {
             vm.revertToState(fresh);
             HanzoGenesis.Stack memory t = _committed(ids[c]);
             string memory st = vm.readFile(_file("state", ids[c]));
@@ -499,8 +515,8 @@ contract HanzoGenesisTest is Test {
     /// pinned standard tag, built at the fragment's block-0 timestamp, with the pinned key hashes and the sunset
     /// exactly genesisTimestamp + 365 days.
     function test_committedGuardianIsTheKeyBoundGuardianWithTheSunset() public {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
+        uint64[1] memory ids = [uint64(36_963)];
+        for (uint256 c; c < ids.length; ++c) {
             vm.revertToState(fresh);
             string memory ad = vm.readFile(_file("addresses", ids[c]));
             string memory st = vm.readFile(_file("state", ids[c]));
@@ -519,8 +535,8 @@ contract HanzoGenesisTest is Test {
     }
 
     function test_committedFragmentsCarryTheGuardian() public view {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
+        uint64[1] memory ids = [uint64(36_963)];
+        for (uint256 c; c < ids.length; ++c) {
             string memory ad = vm.readFile(_file("addresses", ids[c]));
             assertEq(vm.parseJsonAddress(ad, ".Guardian"), vm.computeCreateAddress(deployer, 8));
         }
@@ -545,7 +561,7 @@ contract HanzoGenesisTest is Test {
 
     function test_guardianWiringWithFiveKeys() public {
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START, START, 36_963, _keys());
+        HanzoGenesis.Stack memory t = _deploy(START, START, 36_963, _keys());
         address gd = address(t.guardian);
         assertEq(gd, vm.computeCreateAddress(deployer, 8), "nonce 8, last");
         assertEq(t.governor.guardian(), gd);
@@ -564,7 +580,7 @@ contract HanzoGenesisTest is Test {
         address[8] memory first = _all();
         address safe0 = s.safe;
         vm.revertToState(fresh);
-        HanzoGenesis.Stack memory t = g.deploy(START, START, 36_963, _keys());
+        HanzoGenesis.Stack memory t = _deploy(START, START, 36_962, _keys());
         address[8] memory second = [
             address(t.timelock),
             address(t.wai),
@@ -586,7 +602,7 @@ contract HanzoGenesisTest is Test {
         k[3] = bytes32(0);
         vm.revertToState(fresh);
         vm.expectRevert();
-        g.deploy(START, START, 36_963, k);
+        _deploy(START, START, 36_963, k);
     }
 
     function test_onlyTheGovernorCancels() public view {
@@ -761,14 +777,14 @@ contract HanzoGenesisTest is Test {
 
     /// Reads the Governor's code out of the committed state file, not out of the build.
     function test_committedGovernorHasTheQuorumFloor() public {
-        string memory st = vm.readFile("deployments/hanzo-genesis-state-36962.json");
+        string memory st = vm.readFile(_file("state", 36_963));
         string memory key = string.concat('.["', vm.toLowercase(vm.toString(address(s.governor))), '"]');
         address probe = makeAddr("committed-governor");
         vm.etch(probe, vm.parseJsonBytes(st, string.concat(key, ".code")));
         Governor gv = Governor(payable(probe));
         // _capHistory = slot 0xd, _shareHistory = slot 0xe, one Trace208 each: the slot is the checkpoint count,
         // checkpoint 0 sits at keccak256(slot) packed as (value << 48) | clockKey
-        uint256 ts = _ts(36_962);
+        uint256 ts = _ts(36_963);
         _assertCheckpoint(st, key, 0xd, ts, 100_000 ether);
         _assertCheckpoint(st, key, 0xe, ts, 2000);
         assertEq(gv.guardian(), vm.computeCreateAddress(deployer, 8), "the Guardian, nonce 8");
@@ -787,6 +803,47 @@ contract HanzoGenesisTest is Test {
         g.assertOneClock(s, t + 1, false);
     }
 
+    /// A second checkpoint in any of the three histories is refused, even with the clock keys intact.
+    function test_oneClockRefusesASecondCheckpoint() public {
+        uint64 t = uint64(START);
+        uint256[3] memory slots = [uint256(0xa), 0xd, 0xe];
+        for (uint256 i; i < 3; ++i) {
+            uint256 snap = vm.snapshotState();
+            vm.store(address(s.governor), bytes32(slots[i]), bytes32(uint256(2)));
+            vm.expectRevert(bytes("one checkpoint"));
+            g.assertOneClock(s, t, false);
+            vm.revertToState(snap);
+        }
+    }
+
+    /// With a Guardian present the sunset is checked on its own: the checkpoint keys are rewritten to a later clock
+    /// so only the Guardian's immutable SUNSET (fixed at build time) disagrees.
+    function test_oneClockRefusesAWrongGuardianSunset() public {
+        vm.revertToState(fresh);
+        HanzoGenesis.Stack memory t = _deploy(START, START, 36_963, _keys());
+        g.assertOneClock(t, uint64(START), true);
+        uint256 later = START + 1;
+        uint256[3] memory slots = [uint256(0xa), 0xd, 0xe];
+        for (uint256 i; i < 3; ++i) {
+            bytes32 at = bytes32(uint256(keccak256(abi.encode(slots[i]))));
+            uint256 entry = uint256(vm.load(address(t.governor), at));
+            vm.store(address(t.governor), at, bytes32((entry >> 48 << 48) | later));
+        }
+        vm.warp(later);
+        vm.expectRevert(bytes("sunset"));
+        g.assertOneClock(t, uint64(later), true);
+    }
+
+    /// The build itself runs the one-clock and supply assertions: dropping either call from `_build` fails here.
+    function test_buildRunsTheOneClockAndSupplyAssertions() public {
+        vm.revertToState(fresh);
+        vm.expectEmit(address(g));
+        emit HanzoGenesis.SupplyChecked(91_314 ether);
+        vm.expectEmit(address(g));
+        emit HanzoGenesis.OneClockChecked(uint64(START));
+        _deploy(START, START, 36_962, _none());
+    }
+
     function test_pinnedStandardIsAtLeastV1151() public view {
         // quorumFloor and veto exist only from v1.15.0; a pin below it would not compile this file
         assertEq(s.governor.quorumFloorCap(), g.QUORUM_FLOOR());
@@ -799,89 +856,143 @@ contract HanzoGenesisTest is Test {
         address factory,
         address singleton,
         address handler,
+        address owner,
         uint256 saltNonce
     )
         internal
         view
         returns (address)
     {
-        bytes memory init = g.safeInitializer(handler);
+        bytes memory init = g.safeInitializer(owner, handler);
         bytes32 salt = keccak256(abi.encodePacked(keccak256(init), saltNonce));
         bytes memory code = abi.encodePacked(IProxyFactory(factory).proxyCreationCode(), uint256(uint160(singleton)));
         return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), factory, salt, keccak256(code))))));
     }
 
-    /// The initializer and the derivation are luxfi/genesis's: they reproduce its DAO Safe and Z Safe, so the Hanzo
-    /// Safe is the same construction under its own salt.
-    function test_safeDerivationReproducesTheLuxSafes() public view {
+    /// The Safe set is the released v1.5.0 one at Safe's canonical addresses, reproduced through the Safe Singleton
+    /// Factory, with the canonical code hashes.
+    function test_safeSetIsTheCanonicalV150() public view {
+        assertEq(_predeployAddr("safeSingletonFactory"), 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7);
+        assertEq(_predeployAddr("safeL2Singleton"), 0xEdd160fEBBD92E350D4D398fb636302fccd67C7e);
+        assertEq(_predeployAddr("safeProxyFactory"), 0x14F2982D601c9458F93bd70B218933A6f8165e7b);
+        assertEq(_predeployAddr("safeFallbackHandler"), 0x3EfCBb83A4A7AfcB4F68D501E2c2203a38be77f4);
+        assertEq(
+            _predeployAddr("safeL2Singleton").codehash,
+            0x180193227186ccb85316c94db1f0d156ed932b14712cfaac78901899178572dc,
+            "SafeL2 1.5.0"
+        );
+        assertEq(
+            _predeployAddr("safeProxyFactory").codehash,
+            0x967dae4cda22b0c9ef7f31b010bdc1ceb0af9904b0c3dc060b5302e4c18a4529,
+            "SafeProxyFactory 1.5.0"
+        );
+        assertEq(
+            _predeployAddr("safeFallbackHandler").codehash,
+            0x3c6a85bcf7b563daa624b884b4e9a1b9fa5371edde7be945d998071a48f28bbc,
+            "CompatibilityFallbackHandler 1.5.0"
+        );
+        assertEq(
+            _predeployAddr("safeSingletonFactory").codehash,
+            0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989,
+            "Safe Singleton Factory"
+        );
+        // the singleton is locked by its own constructor
+        assertEq(ISafeView(_predeployAddr("safeL2Singleton")).getThreshold(), 1, "singleton locked");
+    }
+
+    function test_vendoredProxyCreationCodeIsTheFactorysAndTheSafeIsDerived() public view {
+        string memory j = vm.readFile("deployments/safe-predeploys.json");
         address f = _predeployAddr("safeProxyFactory");
-        address sg = _predeployAddr("safeL2Singleton");
-        address h = _predeployAddr("safeFallbackHandler");
         assertEq(
-            _safeAddress(f, sg, h, uint256(keccak256("dao.safe.v1"))),
-            0x94F2744eb928986B477Adc23dbF4049733544584,
-            "DAO Safe"
+            keccak256(IProxyFactory(f).proxyCreationCode()),
+            keccak256(vm.parseJsonBytes(j, ".safeProxyCreationCode")),
+            "proxy creation code"
         );
         assertEq(
-            _safeAddress(f, sg, h, uint256(keccak256("z.safe.v1"))),
-            0x5FD60a37ab9d92f0AA819F35525c59270bAe7bb3,
-            "Z Safe"
+            _safeAddress(
+                f,
+                _predeployAddr("safeL2Singleton"),
+                _predeployAddr("safeFallbackHandler"),
+                TEST_OWNER,
+                g.SAFE_SALT_NONCE()
+            ),
+            s.safe,
+            "Hanzo Safe"
         );
-        assertEq(_safeAddress(f, sg, h, g.SAFE_SALT_NONCE()), s.safe, "Hanzo Safe");
     }
 
     function test_safeIsOneOfOneOwnedAndHoldsTheReplayEmission() public view {
         ISafeView sf = ISafeView(s.safe);
         address[] memory o = sf.getOwners();
         assertEq(o.length, 1);
-        assertEq(o[0], 0x9011E888251AB053B7bD1cdB598Db4f9DEd94714);
+        assertEq(o[0], TEST_OWNER);
+        assertEq(g.SAFE_OWNER_MAINNET(), MAINNET_OWNER);
         assertEq(sf.getThreshold(), 1);
         assertEq(sf.nonce(), 0);
         assertEq(s.safe.balance, 81_314 ether);
         assertEq(uint256(vm.load(s.safe, 0)), uint256(uint160(_predeployAddr("safeL2Singleton"))), "singleton");
-        // the same seven slots luxfi/genesis commits for its Safes (owner, handler, singleton, counts, threshold)
-        assertEq(uint256(vm.load(s.safe, bytes32(uint256(4)))), 1, "threshold");
-        assertEq(uint256(vm.load(s.safe, bytes32(uint256(3)))), 1, "owner count");
         assertEq(
-            vm.load(s.safe, 0xe90b7bceb6e7df5418fb78d8ee546e97c83a08bbccc01a0644d599ccd2a7c2e0),
-            bytes32(uint256(uint160(0x9011E888251AB053B7bD1cdB598Db4f9DEd94714))),
-            "owner link"
-        );
-        assertEq(
-            vm.load(s.safe, 0x6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5),
+            vm.load(s.safe, bytes32(uint256(keccak256("fallback_manager.handler.address")))),
             bytes32(uint256(uint160(_predeployAddr("safeFallbackHandler")))),
             "fallback handler"
         );
-        assertEq(vm.getNonce(s.safe), 1);
+        assertEq(vm.load(s.safe, bytes32(uint256(keccak256("guard_manager.guard.address")))), bytes32(0), "no guard");
     }
 
-    /// Genesis supply per network: the sum of every native balance in the committed state is the replay total,
-    /// all of it in the Safe, within the 1T ceiling. No other account holds native AI.
+    /// Mainnet genesis supply: the sum of every native balance in the committed state is exactly the replay total,
+    /// all of it in the Safe, within the 1T ceiling. There is no faucet and no other balance.
     function test_committedSupplyIsTheReplayTotalInTheSafe() public {
-        uint64[3] memory ids = [uint64(36_962), 36_963, 36_964];
-        for (uint256 c; c < 3; ++c) {
-            string memory st = vm.readFile(_file("state", ids[c]));
-            string memory ad = vm.readFile(_file("addresses", ids[c]));
-            address safeAddr = vm.parseJsonAddress(ad, ".Safe");
-            string[] memory accts = vm.parseJsonKeys(st, "$");
-            uint256 total;
-            for (uint256 i; i < accts.length; ++i) {
-                uint256 b = vm.parseJsonUint(st, string.concat('.["', accts[i], '"].balance'));
-                total += b;
-                if (vm.parseAddress(accts[i]) != safeAddr) assertEq(b, 0, "only the Safe holds native AI");
-            }
-            assertEq(total, 81_314 ether, "genesis supply = replay total");
-            assertEq(vm.parseJsonUint(ad, ".SafeBalanceWei"), total);
-            assertLe(total, g.MAX_SUPPLY());
-            emit log_named_decimal_uint(string.concat("genesis supply ", vm.toString(uint256(ids[c]))), total, 18);
+        string memory st = vm.readFile(_file("state", 36_963));
+        string memory ad = vm.readFile(_file("addresses", 36_963));
+        address safeAddr = vm.parseJsonAddress(ad, ".Safe");
+        assertEq(vm.parseJsonAddress(ad, ".SafeOwner"), MAINNET_OWNER);
+        assertEq(vm.parseJsonAddress(ad, ".Faucet"), address(0), "no mainnet faucet");
+        string[] memory accts = vm.parseJsonKeys(st, "$");
+        uint256 total;
+        for (uint256 i; i < accts.length; ++i) {
+            uint256 b = vm.parseJsonUint(st, string.concat('.["', accts[i], '"].balance'));
+            total += b;
+            if (vm.parseAddress(accts[i]) != safeAddr) assertEq(b, 0, "only the Safe holds native AI");
+        }
+        assertEq(total, 81_314 ether, "mainnet genesis supply = replay total");
+        assertEq(vm.parseJsonUint(ad, ".SafeBalanceWei"), total);
+        assertLe(total, g.MAX_SUPPLY());
+        emit log_named_decimal_uint("genesis supply 36963", total, 18);
+    }
+
+    /// Test networks: the replay credit plus the faucet allocation, on its own account; both under the 1T ceiling.
+    function test_testNetworkSupplyIsReplayPlusFaucet() public {
+        uint64[2] memory ids = [uint64(36_962), 36_964];
+        for (uint256 c; c < 2; ++c) {
+            vm.revertToState(fresh);
+            HanzoGenesis.Stack memory t = _deploy(START, START, ids[c], _none());
+            assertEq(t.safe.balance, 81_314 ether);
+            assertEq(t.faucet, TEST_FAUCET);
+            assertEq(t.faucet.balance, g.FAUCET_ALLOCATION());
+            assertEq(g.FAUCET_ALLOCATION(), 10_000 ether);
+            assertEq(t.safe.balance + t.faucet.balance, 91_314 ether);
+            assertLe(91_314 ether, g.MAX_SUPPLY());
         }
     }
 
-    function test_theSafeAddressIsTheSameOnEveryNetwork() public view {
-        address a = vm.parseJsonAddress(vm.readFile(_file("addresses", 36_962)), ".Safe");
-        assertEq(vm.parseJsonAddress(vm.readFile(_file("addresses", 36_963)), ".Safe"), a);
-        assertEq(vm.parseJsonAddress(vm.readFile(_file("addresses", 36_964)), ".Safe"), a);
-        assertEq(a, s.safe);
+    function test_ownerAndFaucetRules() public {
+        bytes32[5] memory none;
+        vm.revertToState(fresh);
+        // mainnet: only the fixed owner, no faucet
+        vm.expectRevert(bytes("mainnet Safe owner"));
+        g.deploy(START, START, 36_963, TEST_OWNER, address(0), _keys());
+        vm.expectRevert(bytes("no faucet on mainnet"));
+        g.deploy(START, START, 36_963, MAINNET_OWNER, TEST_FAUCET, _keys());
+        // test networks: their own owner (never the mainnet one) and a faucet account, both required
+        for (uint256 c; c < 2; ++c) {
+            uint64 id = c == 0 ? 36_962 : 36_964;
+            vm.expectRevert(bytes("test network needs its own Safe owner"));
+            g.deploy(START, START, id, MAINNET_OWNER, TEST_FAUCET, none);
+            vm.expectRevert(bytes("test network needs its own Safe owner"));
+            g.deploy(START, START, id, address(0), TEST_FAUCET, none);
+            vm.expectRevert(bytes("test network needs a faucet account"));
+            g.deploy(START, START, id, TEST_OWNER, address(0), none);
+        }
     }
 
     function test_supplyAssertionRefusesAnExtraBalanceOrMissingEmission() public {
