@@ -5,7 +5,7 @@ SHELL := /usr/bin/env bash
 REPO    ?= hanzoai/contracts
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 BRANCH  ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
-ABIS    := HanzoRegistry GenesisClaim AIFaucet
+ABIS    := HanzoRegistry GenesisClaim AIFaucet PouiSettlement
 
 .PHONY: help install build test fmt fmt-check genesis abi clean status
 

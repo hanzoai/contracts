@@ -360,4 +360,36 @@ contract PouiSettlementTest is Test {
             assertEq(reward, 0);
         }
     }
+
+    function test_safeSingletonFactoryCreate2MainnetDeployment() public {
+        address factory = 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7;
+        bytes memory factoryCode =
+            hex"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3";
+        vm.etch(factory, factoryCode);
+
+        address mainnetSi = 0xEeC3Aa8Ab4656E06E1bd0824C2E2D33929973709;
+        address mainnetTimelock = 0x940fDFaEF5707529f868C777352917850A5F7339;
+        address mainnetSafe = 0xf20a4A55C634F793CB69173768Dd948B15A65915;
+        bytes32 salt = keccak256("hanzo.poui.settlement.v1");
+
+        bytes memory initCode = abi.encodePacked(
+            type(PouiSettlement).creationCode,
+            abi.encode(mainnetSi, mainnetTimelock, mainnetSafe, uint256(100_000 ether), uint64(1 days))
+        );
+        address predicted =
+            address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), factory, salt, keccak256(initCode))))));
+
+        (bool ok, bytes memory ret) = factory.call(abi.encodePacked(salt, initCode));
+        assertTrue(ok);
+        assertEq(ret.length, 20);
+        address deployed = address(bytes20(ret));
+        assertEq(deployed, predicted);
+
+        PouiSettlement live = PouiSettlement(payable(deployed));
+        assertEq(live.siToken(), mainnetSi);
+        assertEq(live.governor(), mainnetTimelock);
+        assertTrue(live.authorizedVerifiers(mainnetSafe));
+        assertEq(live.epochBudgetWei(), 100_000 ether);
+        assertEq(live.epochDuration(), 1 days);
+    }
 }
