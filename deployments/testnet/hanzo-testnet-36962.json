@@ -1,0 +1,29 @@
+{
+  "network": "hanzo-testnet",
+  "chainId": 36962,
+  "evmVersion": "cancun",
+  "deployer": "0x9011E888251AB053B7bD1cdB598Db4f9DEd94714",
+  "create2Factory": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+  "safes": {
+    "dao": {
+      "entity": "Zoo Labs Foundation Inc",
+      "address": "0xF54abA121530C20a703C292a6Ce165E5dc89eDF8"
+    },
+    "company": {
+      "entity": "Hanzo Industries, Inc.",
+      "address": "0x21fC6A89185De90389121805c1b227Fe61D26127"
+    }
+  },
+  "contracts": {
+    "networkParamsV1": "0x9782Df6dfC99151d11b6e3924E0e5393D9cF6D6c",
+    "daoVestingVault100y": "0x12411F48BDFcba7bbFcFD16CDAEEeF5723fe6E93",
+    "companyVestingVault4y": "0x1C542173d961993cc6690aA826929b58c4Bfed86"
+  },
+  "vesting": {
+    "start": 1798329600,
+    "daoDuration": 3155760000,
+    "daoCurve": "HALVING_4Y_ANNUAL_STEP",
+    "companyDuration": 126230400,
+    "companyCurve": "LINEAR"
+  }
+}

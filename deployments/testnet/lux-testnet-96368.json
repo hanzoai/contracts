@@ -1,0 +1,29 @@
+{
+  "network": "lux-testnet",
+  "chainId": 96368,
+  "evmVersion": "shanghai",
+  "deployer": "0x9011E888251AB053B7bD1cdB598Db4f9DEd94714",
+  "create2Factory": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+  "safes": {
+    "dao": {
+      "entity": "Zoo Labs Foundation Inc",
+      "address": "0xb8Ce914E456F0C6FC7EdbE2f43Bc558122802363"
+    },
+    "company": {
+      "entity": "Lux Industries, Inc.",
+      "address": "0xbdC206F3222190DbFF41ff5D835FDC7b34Bb0d6B"
+    }
+  },
+  "contracts": {
+    "networkParamsV1": "0xfd57251a95CFD599e6642839123F86F36a3bd748",
+    "daoVestingVault100y": "0x3D0E5462A57De04046ad2EcF0086755D8c2Ae459",
+    "companyVestingVault4y": "0x161d6f10E7e8FaEd66654A733a3CA5EEede7c540"
+  },
+  "vesting": {
+    "start": 1798329600,
+    "daoDuration": 3155760000,
+    "daoCurve": "HALVING_4Y_ANNUAL_STEP",
+    "companyDuration": 126230400,
+    "companyCurve": "LINEAR"
+  }
+}

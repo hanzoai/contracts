@@ -1,0 +1,29 @@
+{
+  "network": "zoo-testnet",
+  "chainId": 200201,
+  "evmVersion": "shanghai",
+  "deployer": "0x9011E888251AB053B7bD1cdB598Db4f9DEd94714",
+  "create2Factory": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+  "safes": {
+    "dao": {
+      "entity": "Zoo Labs Foundation Inc",
+      "address": "0x477e95EED743D6f48d72887dFe23c3d1ba70925a"
+    },
+    "company": {
+      "entity": "Zoo Industries, Inc.",
+      "address": "0xbe817158d87a0A4098Eb1e03eD5398a56f5874C7"
+    }
+  },
+  "contracts": {
+    "networkParamsV1": "0x244ca0089ab526E6b64BB0d1ac07c2f63616417f",
+    "daoVestingVault100y": "0x3A4dAd47e1190943783e2Bd45a9C416ecD0A43dd",
+    "companyVestingVault4y": "0x634246E7fEf2be0590210DdCd8091d30e07a8725"
+  },
+  "vesting": {
+    "start": 1798329600,
+    "daoDuration": 3155760000,
+    "daoCurve": "HALVING_4Y_ANNUAL_STEP",
+    "companyDuration": 126230400,
+    "companyCurve": "LINEAR"
+  }
+}
